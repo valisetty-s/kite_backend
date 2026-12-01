@@ -2,14 +2,14 @@
 server.py — The Morning Ledger's backend
 
 Endpoints:
-  1. POST /api/kite/exchange — Completes Kite Connect OAuth (multi-profile).
-  2. GET /api/groww/holdings — Fetches Groww holdings (multi-profile).
-  3. GET /api/news — Fetches Google News RSS for one company.
-  4. GET /api/quotes — Returns live price and % change from Yahoo Finance.
-  5. GET /api/fundamentals — Returns trailing PE, P/B, Debt, ROCE, OPM, CFO/EBITDA, Capex/CWIP.
-  6. GET /api/fundamentals/roce — Returns ROCE & Debt Ratio calculated from balance sheets.
-  7. GET /api/market/global-cues — Overnight macro cues synthesized by Gemini.
-  8. POST /api/ai/briefing — Single-stock 1-minute AI briefing using Gemini.
+1. POST /api/kite/exchange — Completes Kite Connect OAuth (multi-profile).
+2. GET /api/groww/holdings — Fetches Groww holdings (multi-profile).
+3. GET /api/news — Fetches Google News RSS for one company.
+4. GET /api/quotes — Returns live price and % change from Yahoo Finance.
+5. GET /api/fundamentals — Returns trailing PE, P/B, Debt, ROCE, OPM, CFO/EBITDA, Capex/CWIP.
+6. GET /api/fundamentals/roce — Returns ROCE & Debt Ratio calculated from balance sheets.
+7. GET /api/market/global-cues — Overnight macro cues synthesized by Gemini.
+8. POST /api/ai/briefing — Single-stock 1-minute AI briefing using Gemini.
 """
 
 import hashlib
@@ -52,6 +52,15 @@ KITE_HOLDINGS_URL = "https://api.kite.trade/portfolio/holdings"
 
 # In-memory session store per profile: { "self": {"access_token": ..., "api_key": ...}, "wife": ... }
 profile_sessions = {}
+
+# Ticker/Slug mappings for Screener & BSE
+SCREENER_SYMBOL_OVERRIDES = {
+    "VIKRAMTH": "530477",
+    "VIKRAMTHERMO": "530477",
+    "STLTECH-BE": "STLTECH",
+    "QPOWER-BE": "544158",
+    "MILKYMIST-BE": "MILKYMIST",
+}
 
 
 def _normalize_profile(raw_profile):
@@ -294,24 +303,36 @@ def _parse_screener_num(text):
 
 
 def _fetch_screener_fundamentals(symbol):
-    """Scrapes public Screener.in page (consolidated first, then standalone)."""
+    """Scrapes public Screener.in page with consolidated & standalone attempts."""
     clean_sym = re.sub(r"-(BE|SM|IL|BL|N1|N2)$", "", symbol.upper())
+    slug = SCREENER_SYMBOL_OVERRIDES.get(clean_sym, clean_sym)
+
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                       "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
     }
 
     soup = None
-    for url in (
-        f"https://www.screener.in/company/{clean_sym}/consolidated/",
-        f"https://www.screener.in/company/{clean_sym}/",
-    ):
-        resp = requests.get(url, headers=headers, timeout=12)
-        if resp.status_code == 200:
-            candidate = BeautifulSoup(resp.text, "html.parser")
-            if candidate.select("#top-ratios li"):
-                soup = candidate
-                break
+    urls_to_try = [
+        f"https://www.screener.in/company/{slug}/consolidated/",
+        f"https://www.screener.in/company/{slug}/",
+    ]
+    if slug != clean_sym:
+        urls_to_try.extend([
+            f"https://www.screener.in/company/{clean_sym}/consolidated/",
+            f"https://www.screener.in/company/{clean_sym}/",
+        ])
+
+    for url in urls_to_try:
+        try:
+            resp = requests.get(url, headers=headers, timeout=12)
+            if resp.status_code == 200:
+                candidate = BeautifulSoup(resp.text, "html.parser")
+                if candidate.select("#top-ratios li"):
+                    soup = candidate
+                    break
+        except Exception as e:
+            logger.warning(f"Error fetching Screener URL {url}: {e}")
 
     if not soup:
         return None
@@ -321,15 +342,36 @@ def _fetch_screener_fundamentals(symbol):
         name_el = li.select_one(".name")
         val_el = li.select_one(".value")
         if name_el and val_el:
-            ratios[name_el.get_text(strip=True)] = _parse_screener_num(val_el.get_text(" ", strip=True))
+            name_txt = name_el.get_text(strip=True)
+            ratios[name_txt] = _parse_screener_num(val_el.get_text(" ", strip=True))
 
-    trailing_pe = ratios.get("Stock P/E")
-    roce = ratios["ROCE"] / 100.0 if ratios.get("ROCE") is not None else None
-    roe = ratios["ROE"] / 100.0 if ratios.get("ROE") is not None else None
     curr_price = ratios.get("Current Price")
     book_val = ratios.get("Book Value")
     price_to_book = round(curr_price / book_val, 2) if (curr_price and book_val and book_val > 0) else None
-    market_cap = ratios["Market Cap"] * 1e7 if ratios.get("Market Cap") is not None else None
+    market_cap = ratios.get("Market Cap")
+    market_cap_abs = market_cap * 1e7 if market_cap is not None else None
+
+    # Primary P/E from Screener's Stock P/E ratio
+    trailing_pe = ratios.get("Stock P/E")
+
+    # If Stock P/E was blank or not listed, compute P/E from Market Cap / TTM Net Profit
+    if (trailing_pe is None or trailing_pe <= 0) and market_cap:
+        try:
+            pl_section = soup.select_one("#profit-loss")
+            if pl_section:
+                for tr in pl_section.select("tbody tr"):
+                    tds = tr.select("td")
+                    if tds and "Net Profit" in tds[0].get_text(strip=True):
+                        vals = [_parse_screener_num(td.get_text(strip=True)) for td in tds[1:]]
+                        valid = [v for v in vals if v is not None]
+                        if valid and valid[-1] > 0:
+                            trailing_pe = round(market_cap / valid[-1], 2)
+                            break
+        except Exception as e:
+            logger.debug(f"P/E calculation from TTM profit failed: {e}")
+
+    roce = ratios["ROCE"] / 100.0 if ratios.get("ROCE") is not None else None
+    roe = ratios["ROE"] / 100.0 if ratios.get("ROE") is not None else None
 
     rev_growth_ttm = None
     earn_growth_ttm = None
@@ -414,51 +456,60 @@ def _fetch_screener_fundamentals(symbol):
             row_label = tds[0].get_text(strip=True).replace("+", "").strip()
             if "Cash from Operating Activity" in row_label:
                 vals = [_parse_screener_num(td.get_text(strip=True)) for td in tds[1:]]
-                valid = [v for v in vals if v is not None]
-                n = min(len(valid), len(ebitda_3y_vals))
-                if n >= 2:
-                    cfo_sum = sum(valid[-n:])
-                    ebitda_sum = sum(ebitda_3y_vals[-n:])
-                    if ebitda_sum > 0:
-                        cfo_to_ebitda = round(cfo_sum / ebitda_sum, 2)
-                break
+                valid_cfo = [v for v in vals if v is not None]
+                if len(valid_cfo) >= len(ebitda_3y_vals):
+                    sum_cfo = sum(valid_cfo[-len(ebitda_3y_vals):])
+                    sum_ebitda = sum(ebitda_3y_vals)
+                    if sum_ebitda > 0:
+                        cfo_to_ebitda = round(sum_cfo / sum_ebitda, 4)
 
-    debt_ratio = None
+    # Debt-to-Equity & Capex
     debt_to_equity = None
-    total_debt = None
     fixed_asset_ratio = None
     cwip_ratio = None
     is_capex_heavy = False
     bs_section = soup.select_one("#balance-sheet")
     if bs_section:
-        bs_rows = {}
+        borrowings = None
+        cwip_val = None
+        fixed_assets = None
+        equity = None
+        reserves = None
+        total_assets = None
+
         for tr in bs_section.select("tbody tr"):
             tds = tr.select("td")
-            if len(tds) > 1:
-                label = tds[0].get_text(strip=True).replace("+", "").strip()
-                vals = [_parse_screener_num(td.get_text(strip=True)) for td in tds[1:]]
-                valid = [v for v in vals if v is not None]
-                if valid:
-                    bs_rows[label] = valid[-1]
-        borrowings = bs_rows.get("Borrowings")
-        eq_cap = bs_rows.get("Equity Capital", 0.0) or 0.0
-        reserves = bs_rows.get("Reserves", 0.0) or 0.0
-        net_worth = eq_cap + reserves
-        if borrowings is not None:
-            total_debt = borrowings * 1e7
-            if net_worth > 0:
-                debt_ratio = round(borrowings / net_worth, 2)
-                debt_to_equity = round(debt_ratio * 100, 2)
+            if not tds:
+                continue
+            lbl = tds[0].get_text(strip=True).replace("+", "").strip()
+            vals = [_parse_screener_num(td.get_text(strip=True)) for td in tds[1:]]
+            valid = [v for v in vals if v is not None]
+            if not valid:
+                continue
+            last_v = valid[-1]
+            if "Borrowings" in lbl:
+                borrowings = last_v
+            elif "CWIP" in lbl:
+                cwip_val = last_v
+            elif "Fixed Assets" in lbl:
+                fixed_assets = last_v
+            elif "Equity Capital" in lbl:
+                equity = last_v
+            elif "Reserves" in lbl:
+                reserves = last_v
+            elif "Total Assets" in lbl:
+                total_assets = last_v
 
-        fixed_assets = bs_rows.get("Fixed Assets", 0.0) or 0.0
-        cwip = bs_rows.get("CWIP", 0.0) or 0.0
-        total_assets = bs_rows.get("Total Assets")
+        net_worth = (equity or 0) + (reserves or 0)
+        if borrowings is not None and net_worth > 0:
+            debt_to_equity = round((borrowings / net_worth) * 100, 2)
+
         if total_assets and total_assets > 0:
-            fixed_asset_ratio = round((fixed_assets + cwip) / total_assets, 2)
-        if fixed_assets > 0 and cwip > 0:
-            cwip_ratio = round(cwip / fixed_assets, 2)
-        if (fixed_asset_ratio is not None and fixed_asset_ratio >= 0.40) or (cwip_ratio is not None and cwip_ratio >= 0.15):
-            is_capex_heavy = True
+            fa_total = (fixed_assets or 0) + (cwip_val or 0)
+            fixed_asset_ratio = round(fa_total / total_assets, 4)
+            if fixed_assets and fixed_assets > 0 and cwip_val:
+                cwip_ratio = round(cwip_val / fixed_assets, 4)
+            is_capex_heavy = (fixed_asset_ratio >= 0.40) or (cwip_ratio is not None and cwip_ratio >= 0.15)
 
     peg_ratio = None
     if trailing_pe and trailing_pe > 0:
@@ -486,11 +537,11 @@ def _fetch_screener_fundamentals(symbol):
         "return_on_equity": roe,
         "roce": roce,
         "debt_to_equity": debt_to_equity,
-        "debt_ratio": debt_ratio,
+        "debt_ratio": round(debt_to_equity / 100, 2) if debt_to_equity is not None else None,
         "profit_margin": None,
         "operating_margin": operating_margin,
-        "total_debt": total_debt,
-        "market_cap": market_cap,
+        "total_debt": (borrowings * 1e7) if (bs_section and borrowings is not None) else None,
+        "market_cap": market_cap_abs,
         "industry_pe": None,
         "revenue_growth": rev_growth,
         "earnings_growth": earn_growth,
@@ -504,28 +555,36 @@ def _fetch_screener_fundamentals(symbol):
 @app.route("/api/fundamentals", methods=["GET"])
 def fetch_fundamentals():
     symbol = request.args.get("symbol", "").strip().upper()
+    force_refresh = request.args.get("force", "").lower() in ("1", "true", "yes") or request.args.get("refresh", "").lower() in ("1", "true", "yes")
+
     if not symbol:
         return jsonify({"error": "symbol query parameter is required"}), 400
 
-    cached = fundamentals_cache.get(symbol)
-    if cached and (time.time() - cached["timestamp"] < 43200):
-        return jsonify(cached["data"])
+    clean_sym = re.sub(r"-(BE|SM|IL|BL|N1|N2)$", "", symbol)
 
+    # Honor 12-hr in-memory cache ONLY if not forcing refresh
+    if not force_refresh:
+        cached = fundamentals_cache.get(clean_sym) or fundamentals_cache.get(symbol)
+        if cached and (time.time() - cached["timestamp"] < 43200):
+            return jsonify(cached["data"])
+
+    # 1. Primary: Fetch from Screener.in
     try:
-        screener_data = _fetch_screener_fundamentals(symbol)
-        if screener_data:
+        screener_data = _fetch_screener_fundamentals(clean_sym)
+        if screener_data and screener_data.get("trailing_pe") is not None:
             payload = {
                 "status": "success",
-                "symbol": symbol,
+                "symbol": clean_sym,
                 "source": "screener",
                 "fundamentals": screener_data,
             }
-            fundamentals_cache[symbol] = {"timestamp": time.time(), "data": payload}
+            fundamentals_cache[clean_sym] = {"timestamp": time.time(), "data": payload}
             return jsonify(payload)
     except Exception as e:
-        print(f"Screener lookup failed for {symbol}: {e}")
+        logger.warning(f"Screener lookup failed for {clean_sym}: {e}")
 
-    yahoo_symbol = _to_yahoo_symbol(symbol)
+    # 2. Secondary fallback: yfinance
+    yahoo_symbol = _to_yahoo_symbol(clean_sym)
 
     def _blocking_fetch():
         stock = yf.Ticker(yahoo_symbol)
@@ -545,9 +604,14 @@ def fetch_fundamentals():
         return jsonify({"error": f"No data found for {yahoo_symbol}"}), 404
 
     trailing_pe = info.get("trailingPE")
+    if trailing_pe is None and info.get("currentPrice") and info.get("trailingEps"):
+        try:
+            trailing_pe = round(info["currentPrice"] / info["trailingEps"], 2)
+        except ZeroDivisionError:
+            trailing_pe = None
+
     rev_growth = info.get("revenueGrowth")
     earn_growth = info.get("earningsGrowth")
-
     peg_ratio = info.get("trailingPegRatio") or info.get("pegRatio")
     if peg_ratio is None and trailing_pe and trailing_pe > 0:
         growth_for_peg = earn_growth if (earn_growth and earn_growth > 0) else rev_growth
@@ -556,7 +620,7 @@ def fetch_fundamentals():
 
     payload = {
         "status": "success",
-        "symbol": symbol,
+        "symbol": clean_sym,
         "source": "yahoo",
         "fundamentals": {
             "trailing_pe": trailing_pe,
@@ -575,7 +639,7 @@ def fetch_fundamentals():
         },
     }
 
-    fundamentals_cache[symbol] = {"timestamp": time.time(), "data": payload}
+    fundamentals_cache[clean_sym] = {"timestamp": time.time(), "data": payload}
     return jsonify(payload)
 
 
@@ -687,6 +751,8 @@ def fetch_quotes():
 def _to_yahoo_symbol(ticker):
     ticker = ticker.strip().upper()
     ticker = ticker.replace("-BE", "").replace("-BO", "").replace("-EQ", "")
+    if ticker.isdigit():
+        return f"{ticker}.BO"
     if ticker.endswith(".NS") or ticker.endswith(".BO"):
         return ticker
     return f"{ticker}.NS"
