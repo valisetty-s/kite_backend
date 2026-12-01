@@ -456,60 +456,51 @@ def _fetch_screener_fundamentals(symbol):
             row_label = tds[0].get_text(strip=True).replace("+", "").strip()
             if "Cash from Operating Activity" in row_label:
                 vals = [_parse_screener_num(td.get_text(strip=True)) for td in tds[1:]]
-                valid_cfo = [v for v in vals if v is not None]
-                if len(valid_cfo) >= len(ebitda_3y_vals):
-                    sum_cfo = sum(valid_cfo[-len(ebitda_3y_vals):])
-                    sum_ebitda = sum(ebitda_3y_vals)
-                    if sum_ebitda > 0:
-                        cfo_to_ebitda = round(sum_cfo / sum_ebitda, 4)
+                valid = [v for v in vals if v is not None]
+                n = min(len(valid), len(ebitda_3y_vals))
+                if n >= 2:
+                    cfo_sum = sum(valid[-n:])
+                    ebitda_sum = sum(ebitda_3y_vals[-n:])
+                    if ebitda_sum > 0:
+                        cfo_to_ebitda = round(cfo_sum / ebitda_sum, 2)
+                break
 
-    # Debt-to-Equity & Capex
+    debt_ratio = None
     debt_to_equity = None
+    total_debt = None
     fixed_asset_ratio = None
     cwip_ratio = None
     is_capex_heavy = False
     bs_section = soup.select_one("#balance-sheet")
     if bs_section:
-        borrowings = None
-        cwip_val = None
-        fixed_assets = None
-        equity = None
-        reserves = None
-        total_assets = None
-
+        bs_rows = {}
         for tr in bs_section.select("tbody tr"):
             tds = tr.select("td")
-            if not tds:
-                continue
-            lbl = tds[0].get_text(strip=True).replace("+", "").strip()
-            vals = [_parse_screener_num(td.get_text(strip=True)) for td in tds[1:]]
-            valid = [v for v in vals if v is not None]
-            if not valid:
-                continue
-            last_v = valid[-1]
-            if "Borrowings" in lbl:
-                borrowings = last_v
-            elif "CWIP" in lbl:
-                cwip_val = last_v
-            elif "Fixed Assets" in lbl:
-                fixed_assets = last_v
-            elif "Equity Capital" in lbl:
-                equity = last_v
-            elif "Reserves" in lbl:
-                reserves = last_v
-            elif "Total Assets" in lbl:
-                total_assets = last_v
+            if len(tds) > 1:
+                label = tds[0].get_text(strip=True).replace("+", "").strip()
+                vals = [_parse_screener_num(td.get_text(strip=True)) for td in tds[1:]]
+                valid = [v for v in vals if v is not None]
+                if valid:
+                    bs_rows[label] = valid[-1]
+        borrowings = bs_rows.get("Borrowings")
+        eq_cap = bs_rows.get("Equity Capital", 0.0) or 0.0
+        reserves = bs_rows.get("Reserves", 0.0) or 0.0
+        net_worth = eq_cap + reserves
+        if borrowings is not None:
+            total_debt = borrowings * 1e7
+            if net_worth > 0:
+                debt_ratio = round(borrowings / net_worth, 2)
+                debt_to_equity = round(debt_ratio * 100, 2)
 
-        net_worth = (equity or 0) + (reserves or 0)
-        if borrowings is not None and net_worth > 0:
-            debt_to_equity = round((borrowings / net_worth) * 100, 2)
-
+        fixed_assets = bs_rows.get("Fixed Assets", 0.0) or 0.0
+        cwip = bs_rows.get("CWIP", 0.0) or 0.0
+        total_assets = bs_rows.get("Total Assets")
         if total_assets and total_assets > 0:
-            fa_total = (fixed_assets or 0) + (cwip_val or 0)
-            fixed_asset_ratio = round(fa_total / total_assets, 4)
-            if fixed_assets and fixed_assets > 0 and cwip_val:
-                cwip_ratio = round(cwip_val / fixed_assets, 4)
-            is_capex_heavy = (fixed_asset_ratio >= 0.40) or (cwip_ratio is not None and cwip_ratio >= 0.15)
+            fixed_asset_ratio = round((fixed_assets + cwip) / total_assets, 2)
+        if fixed_assets > 0 and cwip > 0:
+            cwip_ratio = round(cwip / fixed_assets, 2)
+        if (fixed_asset_ratio is not None and fixed_asset_ratio >= 0.40) or (cwip_ratio is not None and cwip_ratio >= 0.15):
+            is_capex_heavy = True
 
     peg_ratio = None
     if trailing_pe and trailing_pe > 0:
@@ -537,10 +528,10 @@ def _fetch_screener_fundamentals(symbol):
         "return_on_equity": roe,
         "roce": roce,
         "debt_to_equity": debt_to_equity,
-        "debt_ratio": round(debt_to_equity / 100, 2) if debt_to_equity is not None else None,
+        "debt_ratio": debt_ratio,
         "profit_margin": None,
         "operating_margin": operating_margin,
-        "total_debt": (borrowings * 1e7) if (bs_section and borrowings is not None) else None,
+        "total_debt": total_debt,
         "market_cap": market_cap_abs,
         "industry_pe": None,
         "revenue_growth": rev_growth,
@@ -571,7 +562,12 @@ def fetch_fundamentals():
     # 1. Primary: Fetch from Screener.in
     try:
         screener_data = _fetch_screener_fundamentals(clean_sym)
-        if screener_data and screener_data.get("trailing_pe") is not None:
+        if screener_data and (
+            screener_data.get("trailing_pe") is not None
+            or screener_data.get("roce") is not None
+            or screener_data.get("operating_margin") is not None
+            or screener_data.get("market_cap") is not None
+        ):
             payload = {
                 "status": "success",
                 "symbol": clean_sym,
