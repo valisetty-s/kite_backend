@@ -29,6 +29,7 @@ import yfinance as yf
 from flask import Flask, jsonify, request
 from flask_cors import CORS
 from bs4 import BeautifulSoup
+import supabase_service
 
 logging.basicConfig(
     level=logging.DEBUG,
@@ -154,6 +155,20 @@ def call_gemini(prompt):
 
     raise Exception(f"All Gemini models unavailable. Last error: {last_error}")
 
+@app.route("/api/supabase/snapshot", methods=["POST"])
+def post_supabase_snapshot():
+    """Receives parsed stock snapshot records and forwards to Supabase."""
+    body = request.get_json(silent=True) or {}
+    records = body.get("records", [])
+    result = supabase_service.upsert_daily_snapshots(records)
+    return jsonify(result)
+
+@app.route("/api/supabase/history/<symbol>", methods=["GET"])
+def get_supabase_history(symbol):
+    """Returns rolling daily stats for analysis and multi-week trend comparisons."""
+    limit = int(request.args.get("limit", 90))
+    history = supabase_service.get_stock_history(symbol, limit=limit)
+    return jsonify({"status": "success", "symbol": symbol.upper(), "data": history})
 
 @app.route("/healthz", methods=["GET"])
 def healthz():
