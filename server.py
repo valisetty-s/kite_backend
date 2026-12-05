@@ -320,6 +320,18 @@ def _parse_screener_num(text):
         return None
 
 
+def _clamp_q_val(val):
+    if val is None:
+        return None
+    try:
+        n = float(val)
+    except (ValueError, TypeError):
+        return None
+    if n != n or n in (float("inf"), float("-inf")):
+        return None
+    return round(max(-9999.99, min(9999.99, n)), 2)
+
+
 def _parse_quarter_label(header_text):
     text = (header_text or "").strip()
     match = re.search(r"(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[\s\-_]*(\d{4}|\d{2})", text, re.IGNORECASE)
@@ -498,10 +510,10 @@ def _fetch_screener_fundamentals(symbol):
             quarterly_records.append({
                 "ticker": clean_sym,
                 "quarter_period": q_period,
-                "revenue_growth_yoy": rev_yoy,
-                "pat_growth_yoy": pat_yoy,
-                "opm_pct": round(opm_curr, 2) if opm_curr is not None else None,
-                "roce_pct": round(roce * 100, 2) if roce is not None else None,
+                "revenue_growth_yoy": _clamp_q_val(rev_yoy),
+                "pat_growth_yoy": _clamp_q_val(pat_yoy),
+                "opm_pct": _clamp_q_val(opm_curr),
+                "roce_pct": _clamp_q_val(roce * 100) if roce is not None else None,
                 "order_book_cr": None,
                 "book_to_bill": None,
                 "reported_date": None
@@ -1222,6 +1234,21 @@ def get_supabase_history(symbol):
     history = supabase_service.get_stock_history(symbol, limit=limit)
     return jsonify({"status": "success", "symbol": symbol.upper(), "data": history})
 
+
+
+
+@app.route("/api/supabase/analytics", methods=["GET"])
+def get_supabase_analytics():
+    """Returns aggregated daily snapshot history and quarterly fundamentals for all stocks."""
+    snap_limit = int(request.args.get("snap_limit", 1200))
+    q_limit = int(request.args.get("q_limit", 2000))
+    snapshots = supabase_service.get_all_recent_snapshots(limit=snap_limit)
+    quarters = supabase_service.get_all_quarterly_fundamentals(limit=q_limit)
+    return jsonify({
+        "status": "success",
+        "snapshots": snapshots,
+        "quarters": quarters
+    })
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 8000))
