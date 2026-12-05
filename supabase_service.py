@@ -12,9 +12,28 @@ logger = logging.getLogger(__name__)
 
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
 SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "").strip() or os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+IST_TZ = timezone(timedelta(hours=5, minutes=30))
+
 
 def is_configured() -> bool:
     return bool(SUPABASE_URL and SUPABASE_KEY)
+
+
+def _now_ist_iso() -> str:
+    return datetime.now(IST_TZ).isoformat()
+
+
+def _attach_ist_created_at(records: list) -> list:
+    ts_ist = _now_ist_iso()
+    out = []
+    for r in records:
+        if isinstance(r, dict):
+            item = dict(r)
+            if not item.get("created_at"):
+                item["created_at"] = ts_ist
+            out.append(item)
+    return out
+
 
 def upsert_daily_snapshots(records: list) -> dict:
     if not is_configured() or not records:
@@ -28,7 +47,7 @@ def upsert_daily_snapshots(records: list) -> dict:
         "Prefer": "resolution=merge-duplicates"
     }
     try:
-        resp = requests.post(url, headers=headers, json=records, timeout=15)
+        resp = requests.post(url, headers=headers, json=_attach_ist_created_at(records), timeout=15)
         if resp.status_code in (200, 201, 204):
             prune_stale_snapshots()
             return {"status": "success", "count": len(records)}
@@ -36,6 +55,7 @@ def upsert_daily_snapshots(records: list) -> dict:
     except Exception as e:
         logger.error("Exception during daily snapshots upsert: %s", str(e))
         return {"status": "error", "error": str(e)}
+
 
 def upsert_quarterly_fundamentals(records: list) -> dict:
     """
@@ -53,7 +73,7 @@ def upsert_quarterly_fundamentals(records: list) -> dict:
         "Prefer": "resolution=merge-duplicates"
     }
     try:
-        resp = requests.post(url, headers=headers, json=records, timeout=15)
+        resp = requests.post(url, headers=headers, json=_attach_ist_created_at(records), timeout=15)
         if resp.status_code in (200, 201, 204):
             logger.info("Successfully persisted %d quarterly fundamental records to Supabase", len(records))
             return {"status": "success", "count": len(records)}
@@ -62,16 +82,18 @@ def upsert_quarterly_fundamentals(records: list) -> dict:
         logger.error("Exception during quarterly fundamentals upsert: %s", str(e))
         return {"status": "error", "error": str(e)}
 
+
 def prune_stale_snapshots():
     if not is_configured():
         return
     try:
-        cutoff_date = (datetime.now(timezone.utc) - timedelta(days=365)).strftime("%Y-%m-%d")
+        cutoff_date = (datetime.now(IST_TZ) - timedelta(days=365)).strftime("%Y-%m-%d")
         url = f"{SUPABASE_URL}/rest/v1/daily_stock_snapshots?snapshot_date=lt.{cutoff_date}"
         headers = {"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}"}
         requests.delete(url, headers=headers, timeout=10)
     except Exception as e:
         logger.debug("Stale snapshot prune skipped: %s", e)
+
 
 def get_stock_history(ticker: str, limit: int = 90) -> list:
     if not is_configured():
@@ -84,6 +106,7 @@ def get_stock_history(ticker: str, limit: int = 90) -> list:
         return resp.json() if resp.status_code == 200 else []
     except Exception:
         return []
+
 
 def get_quarterly_history(ticker: str) -> list:
     if not is_configured():
