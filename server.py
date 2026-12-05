@@ -514,8 +514,8 @@ def _fetch_screener_fundamentals(symbol):
                 "pat_growth_yoy": _clamp_q_val(pat_yoy),
                 "opm_pct": _clamp_q_val(opm_curr),
                 "roce_pct": _clamp_q_val(roce * 100) if roce is not None else None,
-                "order_book_cr": None,
-                "book_to_bill": None,
+                "order_book_cr": order_book_cr,
+                "book_to_bill": book_to_bill,
                 "reported_date": None
             })
 
@@ -619,6 +619,49 @@ def _fetch_screener_fundamentals(symbol):
             val = round(trailing_pe / (growth_for_peg * 100), 2)
             peg_ratio = val if val > 0 else None
 
+    # Extract Promoter Pledge % and Order Book / Book-to-Bill if available on Screener
+    promoter_pledge_pct = None
+    order_book_cr = None
+    book_to_bill = None
+
+    full_text = soup.get_text(" ", strip=True)
+    # Pledge pattern (e.g., "Pledged: 15.2%" or "Pledge: 12.4 %")
+    m_pledge = re.search(r"(?:pledged?|encumb\w*)\s*[:\-]?\s*(\d+(?:\.\d+)?)\s*%", full_text, re.IGNORECASE)
+    if m_pledge:
+        try:
+            promoter_pledge_pct = round(float(m_pledge.group(1)), 2)
+        except ValueError:
+            pass
+
+    # Check shareholding table for pledged row
+    sh_section = soup.select_one("#shareholding")
+    if sh_section:
+        for tr in sh_section.select("tbody tr"):
+            tds = tr.select("td")
+            if tds:
+                lbl = tds[0].get_text(strip=True).lower()
+                if "pledge" in lbl:
+                    vals = [_parse_screener_num(td.get_text(strip=True)) for td in tds[1:]]
+                    valid = [v for v in vals if v is not None]
+                    if valid:
+                        promoter_pledge_pct = round(valid[-1], 2)
+                        break
+
+    # Order book in Cr (e.g. "order book of Rs 4,500 Cr" or "order book: 3,200 cr" or "orderbook of ₹1,800 cr")
+    m_ob = re.search(r"order\s*book[^0-9]{0,25}(?:rs\.?|inr|₹)?\s*([\d,]+(?:\.\d+)?)\s*(?:cr|crore|crores)", full_text, re.IGNORECASE)
+    if m_ob:
+        val_ob = _parse_screener_num(m_ob.group(1))
+        if val_ob is not None and val_ob > 0:
+            order_book_cr = round(val_ob, 2)
+
+    # Book-to-bill ratio (e.g. "book-to-bill of 2.4x" or "book to bill 1.8")
+    m_btb = re.search(r"book[\s\-]*to[\s\-]*bill[^0-9]{0,20}(\d+(?:\.\d+)?)\s*x?", full_text, re.IGNORECASE)
+    if m_btb:
+        try:
+            book_to_bill = round(float(m_btb.group(1)), 2)
+        except ValueError:
+            pass
+
     return {
         "trailing_pe": trailing_pe,
         "forward_pe": None,
@@ -639,6 +682,9 @@ def _fetch_screener_fundamentals(symbol):
         "fixed_asset_ratio": fixed_asset_ratio,
         "cwip_ratio": cwip_ratio,
         "is_capex_heavy": is_capex_heavy,
+        "promoter_pledge_pct": promoter_pledge_pct,
+        "order_book_cr": order_book_cr,
+        "book_to_bill": book_to_bill,
         "quarterly_records": quarterly_records,
     }
 

@@ -23,6 +23,11 @@ def _now_ist_iso() -> str:
     return datetime.now(IST_TZ).isoformat()
 
 
+def _now_ist_wall_str() -> str:
+    return datetime.now(IST_TZ).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3] + " IST"
+
+
+
 def _attach_ist_created_at(records: list) -> list:
     ts_ist = _now_ist_iso()
     out = []
@@ -46,8 +51,17 @@ def upsert_daily_snapshots(records: list) -> dict:
         "Content-Type": "application/json",
         "Prefer": "resolution=merge-duplicates"
     }
+    ts_ist = _now_ist_iso()
+    prepared_records = []
+    for r in records:
+        if isinstance(r, dict):
+            item = dict(r)
+            item["created_at"] = ts_ist
+            if item.get("garp_score") is not None and not item.get("last_garp_audit_time"):
+                item["last_garp_audit_time"] = ts_ist
+            prepared_records.append(item)
     try:
-        resp = requests.post(url, headers=headers, json=records, timeout=15)
+        resp = requests.post(url, headers=headers, json=prepared_records, timeout=15)
         if resp.status_code in (200, 201, 204):
             prune_stale_snapshots()
             return {"status": "success", "count": len(records)}
@@ -83,8 +97,7 @@ def _sanitize_quarterly_records(records: list) -> list:
         for col in ("revenue_growth_yoy", "pat_growth_yoy", "opm_pct", "roce_pct"):
             if col in item:
                 item[col] = _clamp_numeric_6_2(item[col])
-        if not item.get("created_at"):
-            item["created_at"] = ts_ist
+        item["created_at"] = ts_ist
         out.append(item)
     return out
 
