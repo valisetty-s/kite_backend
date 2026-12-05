@@ -320,6 +320,26 @@ def _parse_screener_num(text):
         return None
 
 
+def _parse_quarter_label(header_text):
+    text = (header_text or "").strip()
+    match = re.search(r"(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[\s\-_]*(\d{4}|\d{2})", text, re.IGNORECASE)
+    if not match:
+        return text
+    mon = match.group(1).capitalize()
+    yr_str = match.group(2)
+    yr = int(yr_str) if len(yr_str) == 4 else int("20" + yr_str)
+
+    month_map = {
+        "Apr": ("Q1", yr + 1), "May": ("Q1", yr + 1), "Jun": ("Q1", yr + 1),
+        "Jul": ("Q2", yr + 1), "Aug": ("Q2", yr + 1), "Sep": ("Q2", yr + 1),
+        "Oct": ("Q3", yr + 1), "Nov": ("Q3", yr + 1), "Dec": ("Q3", yr + 1),
+        "Jan": ("Q4", yr),     "Feb": ("Q4", yr),     "Mar": ("Q4", yr),
+    }
+    q, fy_yr = month_map.get(mon, ("Q", yr))
+    short_fy = str(fy_yr)[-2:]
+    return f"FY{short_fy}-{q}"
+
+
 def _fetch_screener_fundamentals(symbol):
     """Scrapes public Screener.in page with consolidated & standalone attempts."""
     clean_sym = re.sub(r"-(BE|SM|IL|BL|N1|N2)$", "", symbol.upper())
@@ -420,14 +440,23 @@ def _fetch_screener_fundamentals(symbol):
 
     rev_growth_2q = None
     earn_growth_2q = None
+    quarterly_records = []
     q_section = soup.select_one("#quarters")
     if q_section:
+        # Extract quarter headers (e.g., ["", "Jun 2024", "Sep 2024", ...])
+        th_els = q_section.select("thead th")
+        raw_headers = [th.get_text(strip=True) for th in th_els][1:]
+        quarter_periods = [_parse_quarter_label(h) for h in raw_headers]
+
+        q_rows = {}
         for tr in q_section.select("tbody tr"):
             tds = tr.select("td")
             if not tds:
                 continue
             label = tds[0].get_text(strip=True).replace("+", "").strip()
             vals = [_parse_screener_num(td.get_text(strip=True)) for td in tds[1:]]
+            q_rows[label] = vals
+
             if len(vals) >= 6 and all(vals[i] is not None for i in (-1, -2, -5, -6)):
                 curr_2q = vals[-1] + vals[-2]
                 prev_2q = vals[-5] + vals[-6]
@@ -437,6 +466,46 @@ def _fetch_screener_fundamentals(symbol):
                         rev_growth_2q = yoy_2q
                     elif label == "Net Profit":
                         earn_growth_2q = yoy_2q
+
+        sales_vals = q_rows.get("Sales") or q_rows.get("Revenue") or []
+        pat_vals = q_rows.get("Net Profit") or []
+        opm_vals = q_rows.get("OPM %") or []
+
+        # Build structured quarterly fundamentals across all reported quarters
+        num_quarters = len(quarter_periods)
+        for idx in range(num_quarters):
+            q_period = quarter_periods[idx]
+            if not q_period:
+                continue
+
+            rev_curr = sales_vals[idx] if idx < len(sales_vals) else None
+            pat_curr = pat_vals[idx] if idx < len(pat_vals) else None
+            opm_curr = opm_vals[idx] if idx < len(opm_vals) else None
+
+            # Calculate 4-quarter YoY Growth if the corresponding quarter 1 year ago exists
+            rev_yoy = None
+            if idx >= 4 and rev_curr is not None:
+                rev_prev = sales_vals[idx - 4] if (idx - 4) < len(sales_vals) else None
+                if rev_prev and rev_prev > 0:
+                    rev_yoy = round(((rev_curr - rev_prev) / rev_prev) * 100, 2)
+
+            pat_yoy = None
+            if idx >= 4 and pat_curr is not None:
+                pat_prev = pat_vals[idx - 4] if (idx - 4) < len(pat_vals) else None
+                if pat_prev and pat_prev > 0:
+                    pat_yoy = round(((pat_curr - pat_prev) / pat_prev) * 100, 2)
+
+            quarterly_records.append({
+                "ticker": clean_sym,
+                "quarter_period": q_period,
+                "revenue_growth_yoy": rev_yoy,
+                "pat_growth_yoy": pat_yoy,
+                "opm_pct": round(opm_curr, 2) if opm_curr is not None else None,
+                "roce_pct": round(roce * 100, 2) if roce is not None else None,
+                "order_book_cr": None,
+                "book_to_bill": None,
+                "reported_date": None
+            })
 
     rev_growth = rev_growth_2q if rev_growth_2q is not None else (rev_growth_ttm if rev_growth_ttm is not None else rev_growth_3y)
     earn_growth = earn_growth_2q if earn_growth_2q is not None else (earn_growth_ttm if earn_growth_ttm is not None else earn_growth_3y)
@@ -558,6 +627,7 @@ def _fetch_screener_fundamentals(symbol):
         "fixed_asset_ratio": fixed_asset_ratio,
         "cwip_ratio": cwip_ratio,
         "is_capex_heavy": is_capex_heavy,
+        "quarterly_records": quarterly_records,
     }
 
 
@@ -1128,11 +1198,21 @@ def exchange_and_fetch_holdings():
 
 @app.route("/api/supabase/snapshot", methods=["POST"])
 def post_supabase_snapshot():
-    """Receives parsed stock snapshot records and forwards to Supabase."""
+    """Receives parsed stock snapshot records and quarterly fundamentals, forwarding to Supabase."""
     body = request.get_json(silent=True) or {}
     records = body.get("records", [])
-    result = supabase_service.upsert_daily_snapshots(records)
-    return jsonify(result)
+    quarterly_records = body.get("quarterly_records", [])
+
+    daily_res = supabase_service.upsert_daily_snapshots(records) if records else {"status": "skipped", "count": 0}
+    quarterly_res = supabase_service.upsert_quarterly_fundamentals(quarterly_records) if quarterly_records else {"status": "skipped", "count": 0}
+
+    return jsonify({
+        "status": "success" if (daily_res.get("status") == "success" or quarterly_res.get("status") == "success") else daily_res.get("status", "error"),
+        "daily_count": daily_res.get("count", 0),
+        "quarterly_count": quarterly_res.get("count", 0),
+        "daily": daily_res,
+        "quarterly": quarterly_res
+    })
 
 
 @app.route("/api/supabase/history/<symbol>", methods=["GET"])
