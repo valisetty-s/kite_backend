@@ -43,7 +43,12 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 app = Flask(__name__)
-CORS(app)
+CORS(
+    app,
+    resources={r"/api/*": {"origins": "*"}},
+    allow_headers=["Content-Type", "Authorization", "X-Kite-Version"],
+    methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+)
 
 KITE_API_KEY = os.environ.get("KITE_API_KEY", "").strip()
 KITE_API_SECRET = os.environ.get("KITE_API_SECRET", "").strip()
@@ -156,6 +161,17 @@ def call_gemini(prompt):
 
     raise Exception(f"All Gemini models unavailable. Last error: {last_error}")
 
+
+
+
+@app.after_request
+def add_cors_headers(response):
+    origin = request.headers.get("Origin") or "*"
+    response.headers["Access-Control-Allow-Origin"] = origin if origin != "null" else "*"
+    response.headers["Vary"] = "Origin"
+    response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-Kite-Version"
+    response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
+    return response
 
 @app.route("/healthz", methods=["GET"])
 def healthz():
