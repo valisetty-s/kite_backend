@@ -5,7 +5,7 @@ Handles daily snapshots and automatic 365-day rolling data cleanup.
 
 import os
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import requests
 
 logger = logging.getLogger(__name__)
@@ -30,7 +30,7 @@ def upsert_daily_snapshots(records: list) -> dict:
     if not records:
         return {"status": "skipped", "reason": "empty_payload"}
 
-    url = f"{SUPABASE_URL}/rest/v1/daily_stock_snapshots"
+    url = f"{SUPABASE_URL}/rest/v1/daily_stock_snapshots?on_conflict=ticker,snapshot_date"
     headers = {
         "apikey": SUPABASE_KEY,
         "Authorization": f"Bearer {SUPABASE_KEY}",
@@ -40,9 +40,8 @@ def upsert_daily_snapshots(records: list) -> dict:
 
     try:
         resp = requests.post(url, headers=headers, json=records, timeout=15)
-        if resp.status_code in (200, 201):
+        if resp.status_code in (200, 201, 204):
             logger.info("Successfully persisted %d stock snapshots to Supabase", len(records))
-            # Run background pruner to keep database size under control (1-year rolling retention)
             prune_stale_snapshots()
             return {"status": "success", "count": len(records)}
         else:
@@ -60,7 +59,6 @@ def prune_stale_snapshots():
     if not is_configured():
         return
     try:
-        from datetime import timedelta
         cutoff_date = (datetime.now(timezone.utc) - timedelta(days=365)).strftime("%Y-%m-%d")
         url = f"{SUPABASE_URL}/rest/v1/daily_stock_snapshots?snapshot_date=lt.{cutoff_date}"
         headers = {

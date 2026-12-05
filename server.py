@@ -29,6 +29,7 @@ import yfinance as yf
 from flask import Flask, jsonify, request
 from flask_cors import CORS
 from bs4 import BeautifulSoup
+
 import supabase_service
 
 logging.basicConfig(
@@ -155,20 +156,6 @@ def call_gemini(prompt):
 
     raise Exception(f"All Gemini models unavailable. Last error: {last_error}")
 
-@app.route("/api/supabase/snapshot", methods=["POST"])
-def post_supabase_snapshot():
-    """Receives parsed stock snapshot records and forwards to Supabase."""
-    body = request.get_json(silent=True) or {}
-    records = body.get("records", [])
-    result = supabase_service.upsert_daily_snapshots(records)
-    return jsonify(result)
-
-@app.route("/api/supabase/history/<symbol>", methods=["GET"])
-def get_supabase_history(symbol):
-    """Returns rolling daily stats for analysis and multi-week trend comparisons."""
-    limit = int(request.args.get("limit", 90))
-    history = supabase_service.get_stock_history(symbol, limit=limit)
-    return jsonify({"status": "success", "symbol": symbol.upper(), "data": history})
 
 @app.route("/healthz", methods=["GET"])
 def healthz():
@@ -761,7 +748,7 @@ def fetch_quotes():
 
 def _to_yahoo_symbol(ticker):
     ticker = ticker.strip().upper()
-    ticker = ticker.replace("-BE", "").replace("-BO", "").replace("-EQ", "")
+    ticker = re.sub(r"-(BE|SM|IL|BL|N1|N2)$", "", ticker).replace("-BO", "").replace("-EQ", "")
     if ticker.isdigit():
         return f"{ticker}.BO"
     if ticker.endswith(".NS") or ticker.endswith(".BO"):
@@ -771,7 +758,7 @@ def _to_yahoo_symbol(ticker):
 
 def _to_yahoo_symbol_bse(ticker):
     ticker = ticker.strip().upper()
-    ticker = ticker.replace("-BE", "").replace("-BO", "").replace("-EQ", "")
+    ticker = re.sub(r"-(BE|SM|IL|BL|N1|N2)$", "", ticker).replace("-BO", "").replace("-EQ", "")
     if ticker.endswith(".BO"):
         return ticker
     ticker = ticker.replace(".NS", "")
@@ -1119,6 +1106,25 @@ def exchange_and_fetch_holdings():
             "user_id": token_data["data"].get("user_id", ""),
         },
     })
+
+
+
+
+@app.route("/api/supabase/snapshot", methods=["POST"])
+def post_supabase_snapshot():
+    """Receives parsed stock snapshot records and forwards to Supabase."""
+    body = request.get_json(silent=True) or {}
+    records = body.get("records", [])
+    result = supabase_service.upsert_daily_snapshots(records)
+    return jsonify(result)
+
+
+@app.route("/api/supabase/history/<symbol>", methods=["GET"])
+def get_supabase_history(symbol):
+    """Returns rolling daily stats for analysis and multi-week trend comparisons."""
+    limit = int(request.args.get("limit", 90))
+    history = supabase_service.get_stock_history(symbol, limit=limit)
+    return jsonify({"status": "success", "symbol": symbol.upper(), "data": history})
 
 
 if __name__ == "__main__":
