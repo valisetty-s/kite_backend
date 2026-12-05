@@ -162,8 +162,6 @@ def call_gemini(prompt):
     raise Exception(f"All Gemini models unavailable. Last error: {last_error}")
 
 
-
-
 @app.after_request
 def add_cors_headers(response):
     origin = request.headers.get("Origin") or "*"
@@ -172,6 +170,7 @@ def add_cors_headers(response):
     response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-Kite-Version"
     response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
     return response
+
 
 @app.route("/healthz", methods=["GET"])
 def healthz():
@@ -455,7 +454,6 @@ def _fetch_screener_fundamentals(symbol):
     quarterly_records = []
     q_section = soup.select_one("#quarters")
     if q_section:
-        # Extract quarter headers (e.g., ["", "Jun 2024", "Sep 2024", ...])
         th_els = q_section.select("thead th")
         raw_headers = [th.get_text(strip=True) for th in th_els][1:]
         quarter_periods = [_parse_quarter_label(h) for h in raw_headers]
@@ -483,7 +481,6 @@ def _fetch_screener_fundamentals(symbol):
         pat_vals = q_rows.get("Net Profit") or []
         opm_vals = q_rows.get("OPM %") or []
 
-        # Build structured quarterly fundamentals across all reported quarters
         num_quarters = len(quarter_periods)
         for idx in range(num_quarters):
             q_period = quarter_periods[idx]
@@ -494,7 +491,6 @@ def _fetch_screener_fundamentals(symbol):
             pat_curr = pat_vals[idx] if idx < len(pat_vals) else None
             opm_curr = opm_vals[idx] if idx < len(opm_vals) else None
 
-            # Calculate 4-quarter YoY Growth if the corresponding quarter 1 year ago exists
             rev_yoy = None
             if idx >= 4 and rev_curr is not None:
                 rev_prev = sales_vals[idx - 4] if (idx - 4) < len(sales_vals) else None
@@ -619,13 +615,11 @@ def _fetch_screener_fundamentals(symbol):
             val = round(trailing_pe / (growth_for_peg * 100), 2)
             peg_ratio = val if val > 0 else None
 
-    # Extract Promoter Pledge % and Order Book / Book-to-Bill if available on Screener
     promoter_pledge_pct = None
     order_book_cr = None
     book_to_bill = None
 
     full_text = soup.get_text(" ", strip=True)
-    # Pledge pattern (e.g., "Pledged: 15.2%" or "Pledge: 12.4 %")
     m_pledge = re.search(r"(?:pledged?|encumb\w*)\s*[:\-]?\s*(\d+(?:\.\d+)?)\s*%", full_text, re.IGNORECASE)
     if m_pledge:
         try:
@@ -633,7 +627,6 @@ def _fetch_screener_fundamentals(symbol):
         except ValueError:
             pass
 
-    # Check shareholding table for pledged row
     sh_section = soup.select_one("#shareholding")
     if sh_section:
         for tr in sh_section.select("tbody tr"):
@@ -647,14 +640,12 @@ def _fetch_screener_fundamentals(symbol):
                         promoter_pledge_pct = round(valid[-1], 2)
                         break
 
-    # Order book in Cr (e.g. "order book of Rs 4,500 Cr" or "order book: 3,200 cr" or "orderbook of ₹1,800 cr")
     m_ob = re.search(r"order\s*book[^0-9]{0,25}(?:rs\.?|inr|₹)?\s*([\d,]+(?:\.\d+)?)\s*(?:cr|crore|crores)", full_text, re.IGNORECASE)
     if m_ob:
         val_ob = _parse_screener_num(m_ob.group(1))
         if val_ob is not None and val_ob > 0:
             order_book_cr = round(val_ob, 2)
 
-    # Book-to-bill ratio (e.g. "book-to-bill of 2.4x" or "book to bill 1.8")
     m_btb = re.search(r"book[\s\-]*to[\s\-]*bill[^0-9]{0,20}(\d+(?:\.\d+)?)\s*x?", full_text, re.IGNORECASE)
     if m_btb:
         try:
@@ -699,13 +690,11 @@ def fetch_fundamentals():
 
     clean_sym = re.sub(r"-(BE|SM|IL|BL|N1|N2)$", "", symbol)
 
-    # Honor 12-hr in-memory cache ONLY if not forcing refresh
     if not force_refresh:
         cached = fundamentals_cache.get(clean_sym) or fundamentals_cache.get(symbol)
         if cached and (time.time() - cached["timestamp"] < 43200):
             return jsonify(cached["data"])
 
-    # 1. Primary: Fetch from Screener.in
     try:
         screener_data = _fetch_screener_fundamentals(clean_sym)
         if screener_data and (
@@ -725,7 +714,6 @@ def fetch_fundamentals():
     except Exception as e:
         logger.warning(f"Screener lookup failed for {clean_sym}: {e}")
 
-    # 2. Secondary fallback: yfinance
     yahoo_symbol = _to_yahoo_symbol(clean_sym)
 
     def _blocking_fetch():
@@ -1252,8 +1240,6 @@ def exchange_and_fetch_holdings():
     })
 
 
-
-
 @app.route("/api/supabase/snapshot", methods=["POST"])
 def post_supabase_snapshot():
     """Receives parsed stock snapshot records and quarterly fundamentals, forwarding to Supabase."""
@@ -1281,8 +1267,6 @@ def get_supabase_history(symbol):
     return jsonify({"status": "success", "symbol": symbol.upper(), "data": history})
 
 
-
-
 @app.route("/api/supabase/analytics", methods=["GET"])
 def get_supabase_analytics():
     """Returns aggregated daily snapshot history and quarterly fundamentals for all stocks."""
@@ -1295,6 +1279,7 @@ def get_supabase_analytics():
         "snapshots": snapshots,
         "quarters": quarters
     })
+
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 8000))

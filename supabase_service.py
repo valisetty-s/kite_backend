@@ -1,6 +1,7 @@
 """
 supabase_service.py — Isolated persistence service for The Morning Ledger.
-Handles daily snapshots, quarterly financial history, and rolling cleanup.
+Handles daily snapshots, quarterly financial history, non-destructive merges,
+and rolling cleanup.
 """
 
 import os
@@ -27,50 +28,6 @@ def _now_ist_wall_str() -> str:
     return datetime.now(IST_TZ).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3] + " IST"
 
 
-
-def _attach_ist_created_at(records: list) -> list:
-    ts_ist = _now_ist_iso()
-    out = []
-    for r in records:
-        if isinstance(r, dict):
-            item = dict(r)
-            if not item.get("created_at"):
-                item["created_at"] = ts_ist
-            out.append(item)
-    return out
-
-
-def upsert_daily_snapshots(records: list) -> dict:
-    if not is_configured() or not records:
-        return {"status": "skipped", "reason": "not_configured_or_empty"}
-
-    url = f"{SUPABASE_URL}/rest/v1/daily_stock_snapshots?on_conflict=ticker,snapshot_date"
-    headers = {
-        "apikey": SUPABASE_KEY,
-        "Authorization": f"Bearer {SUPABASE_KEY}",
-        "Content-Type": "application/json",
-        "Prefer": "resolution=merge-duplicates"
-    }
-    ts_ist = _now_ist_iso()
-    prepared_records = []
-    for r in records:
-        if isinstance(r, dict):
-            item = dict(r)
-            item["created_at"] = ts_ist
-            if item.get("garp_score") is not None and not item.get("last_garp_audit_time"):
-                item["last_garp_audit_time"] = ts_ist
-            prepared_records.append(item)
-    try:
-        resp = requests.post(url, headers=headers, json=prepared_records, timeout=15)
-        if resp.status_code in (200, 201, 204):
-            prune_stale_snapshots()
-            return {"status": "success", "count": len(records)}
-        return {"status": "error", "code": resp.status_code, "error": resp.text[:200]}
-    except Exception as e:
-        logger.error("Exception during daily snapshots upsert: %s", str(e))
-        return {"status": "error", "error": str(e)}
-
-
 def _clamp_numeric_6_2(val):
     if val is None:
         return None
@@ -87,44 +44,130 @@ def _clamp_numeric_6_2(val):
     return round(num, 2)
 
 
-def _sanitize_quarterly_records(records: list) -> list:
-    ts_ist = _now_ist_iso()
-    out = []
-    for r in records:
-        if not isinstance(r, dict):
-            continue
-        item = dict(r)
-        for col in ("revenue_growth_yoy", "pat_growth_yoy", "opm_pct", "roce_pct"):
-            if col in item:
-                item[col] = _clamp_numeric_6_2(item[col])
-        item["created_at"] = ts_ist
-        out.append(item)
-    return out
-
-
-def upsert_quarterly_fundamentals(records: list) -> dict:
-    """
-    Upserts quarterly financials and growth history by Indian FY quarter (e.g. FY27-Q2).
-    Uses on_conflict=ticker,quarter_period to update existing quarter numbers cleanly.
-    """
-    if not is_configured() or not records:
-        return {"status": "skipped", "reason": "not_configured_or_empty"}
-
-    records = _sanitize_quarterly_records(records)
-    if not records:
-        return {"status": "skipped", "reason": "empty_payload"}
-    url = f"{SUPABASE_URL}/rest/v1/quarterly_fundamentals?on_conflict=ticker,quarter_period"
-    headers = {
+def _get_headers() -> dict:
+    return {
         "apikey": SUPABASE_KEY,
         "Authorization": f"Bearer {SUPABASE_KEY}",
         "Content-Type": "application/json",
         "Prefer": "resolution=merge-duplicates"
     }
+
+
+def upsert_daily_snapshots(records: list) -> dict:
+    """
+    Non-destructive upsert of daily snapshots into Supabase.
+    Fetches existing rows for today first; if incoming record has None for any
+    column that already has data in the database, the existing value is preserved!
+    """
+    if not is_configured() or not records:
+        return {"status": "skipped", "reason": "not_configured_or_empty"}
+
+    headers = _get_headers()
+    ts_ist = _now_ist_iso()
+
+    dates = list({r.get("snapshot_date") for r in records if isinstance(r, dict) and r.get("snapshot_date")})
+
+    existing_rows_map = {}
+    if dates:
+        try:
+            date_filter = f"in.({','.join(dates)})"
+            query_url = f"{SUPABASE_URL}/rest/v1/daily_stock_snapshots?snapshot_date={date_filter}&limit=1000"
+            get_resp = requests.get(query_url, headers=headers, timeout=10)
+            if get_resp.status_code == 200:
+                for row in get_resp.json():
+                    key = (str(row.get("ticker", "")).upper(), str(row.get("snapshot_date", "")))
+                    existing_rows_map[key] = row
+        except Exception as e:
+            logger.warning("Could not pre-fetch existing snapshots for non-destructive merge: %s", e)
+
+    prepared_records = []
+    for r in records:
+        if not isinstance(r, dict):
+            continue
+        ticker = str(r.get("ticker", "")).upper()
+        snap_date = str(r.get("snapshot_date", ""))
+        existing = existing_rows_map.get((ticker, snap_date), {})
+
+        item = dict(existing)
+        for k, v in r.items():
+            if v is not None or k not in item:
+                item[k] = v
+
+        if not item.get("created_at"):
+            item["created_at"] = ts_ist
+
+        if item.get("garp_score") is not None and not item.get("last_garp_audit_time"):
+            item["last_garp_audit_time"] = ts_ist
+
+        prepared_records.append(item)
+
+    url = f"{SUPABASE_URL}/rest/v1/daily_stock_snapshots?on_conflict=ticker,snapshot_date"
     try:
-        resp = requests.post(url, headers=headers, json=records, timeout=15)
+        resp = requests.post(url, headers=headers, json=prepared_records, timeout=15)
         if resp.status_code in (200, 201, 204):
-            logger.info("Successfully persisted %d quarterly fundamental records to Supabase", len(records))
-            return {"status": "success", "count": len(records)}
+            prune_stale_snapshots()
+            return {"status": "success", "count": len(prepared_records)}
+        return {"status": "error", "code": resp.status_code, "error": resp.text[:200]}
+    except Exception as e:
+        logger.error("Exception during daily snapshots upsert: %s", str(e))
+        return {"status": "error", "error": str(e)}
+
+
+def upsert_quarterly_fundamentals(records: list) -> dict:
+    """
+    Non-destructive upsert of quarterly fundamentals.
+    Clamps numeric(6,2) values to [-9999.99, 9999.99] and preserves existing values
+    so failed lookups never overwrite previously established quarterly metrics.
+    """
+    if not is_configured() or not records:
+        return {"status": "skipped", "reason": "not_configured_or_empty"}
+
+    headers = _get_headers()
+    ts_ist = _now_ist_iso()
+
+    tickers = list({str(r.get("ticker", "")).upper() for r in records if isinstance(r, dict) and r.get("ticker")})
+    existing_q_map = {}
+    if tickers:
+        try:
+            for i in range(0, len(tickers), 50):
+                batch_t = tickers[i:i+50]
+                q_url = f"{SUPABASE_URL}/rest/v1/quarterly_fundamentals?ticker=in.({','.join(batch_t)})&limit=1500"
+                get_q = requests.get(q_url, headers=headers, timeout=10)
+                if get_q.status_code == 200:
+                    for row in get_q.json():
+                        key = (str(row.get("ticker", "")).upper(), str(row.get("quarter_period", "")).upper())
+                        existing_q_map[key] = row
+        except Exception as e:
+            logger.warning("Could not pre-fetch existing quarterly fundamentals: %s", e)
+
+    prepared_q = []
+    for r in records:
+        if not isinstance(r, dict):
+            continue
+        ticker = str(r.get("ticker", "")).upper()
+        q_period = str(r.get("quarter_period", "")).upper()
+        existing = existing_q_map.get((ticker, q_period), {})
+
+        item = dict(existing)
+        for k, v in r.items():
+            if v is not None or k not in item:
+                item[k] = v
+
+        for col in ("revenue_growth_yoy", "pat_growth_yoy", "opm_pct", "roce_pct"):
+            if col in item:
+                item[col] = _clamp_numeric_6_2(item[col])
+
+        if not item.get("created_at"):
+            item["created_at"] = ts_ist
+
+        prepared_q.append(item)
+
+    url = f"{SUPABASE_URL}/rest/v1/quarterly_fundamentals?on_conflict=ticker,quarter_period"
+    try:
+        resp = requests.post(url, headers=headers, json=prepared_q, timeout=15)
+        if resp.status_code in (200, 201, 204):
+            logger.info("Successfully persisted %d quarterly fundamental records to Supabase", len(prepared_q))
+            return {"status": "success", "count": len(prepared_q)}
         return {"status": "error", "code": resp.status_code, "error": resp.text[:200]}
     except Exception as e:
         logger.error("Exception during quarterly fundamentals upsert: %s", str(e))
@@ -167,7 +210,6 @@ def get_quarterly_history(ticker: str) -> list:
         return resp.json() if resp.status_code == 200 else []
     except Exception:
         return []
-
 
 
 def get_all_recent_snapshots(limit: int = 1200) -> list:
