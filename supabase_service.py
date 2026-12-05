@@ -47,7 +47,7 @@ def upsert_daily_snapshots(records: list) -> dict:
         "Prefer": "resolution=merge-duplicates"
     }
     try:
-        resp = requests.post(url, headers=headers, json=_attach_ist_created_at(records), timeout=15)
+        resp = requests.post(url, headers=headers, json=records, timeout=15)
         if resp.status_code in (200, 201, 204):
             prune_stale_snapshots()
             return {"status": "success", "count": len(records)}
@@ -55,6 +55,38 @@ def upsert_daily_snapshots(records: list) -> dict:
     except Exception as e:
         logger.error("Exception during daily snapshots upsert: %s", str(e))
         return {"status": "error", "error": str(e)}
+
+
+def _clamp_numeric_6_2(val):
+    if val is None:
+        return None
+    try:
+        num = float(val)
+    except (ValueError, TypeError):
+        return None
+    if num != num or num == float("inf") or num == float("-inf"):
+        return None
+    if num > 9999.99:
+        return 9999.99
+    if num < -9999.99:
+        return -9999.99
+    return round(num, 2)
+
+
+def _sanitize_quarterly_records(records: list) -> list:
+    ts_ist = _now_ist_iso()
+    out = []
+    for r in records:
+        if not isinstance(r, dict):
+            continue
+        item = dict(r)
+        for col in ("revenue_growth_yoy", "pat_growth_yoy", "opm_pct", "roce_pct"):
+            if col in item:
+                item[col] = _clamp_numeric_6_2(item[col])
+        if not item.get("created_at"):
+            item["created_at"] = ts_ist
+        out.append(item)
+    return out
 
 
 def upsert_quarterly_fundamentals(records: list) -> dict:
@@ -65,6 +97,9 @@ def upsert_quarterly_fundamentals(records: list) -> dict:
     if not is_configured() or not records:
         return {"status": "skipped", "reason": "not_configured_or_empty"}
 
+    records = _sanitize_quarterly_records(records)
+    if not records:
+        return {"status": "skipped", "reason": "empty_payload"}
     url = f"{SUPABASE_URL}/rest/v1/quarterly_fundamentals?on_conflict=ticker,quarter_period"
     headers = {
         "apikey": SUPABASE_KEY,
@@ -73,7 +108,7 @@ def upsert_quarterly_fundamentals(records: list) -> dict:
         "Prefer": "resolution=merge-duplicates"
     }
     try:
-        resp = requests.post(url, headers=headers, json=_attach_ist_created_at(records), timeout=15)
+        resp = requests.post(url, headers=headers, json=records, timeout=15)
         if resp.status_code in (200, 201, 204):
             logger.info("Successfully persisted %d quarterly fundamental records to Supabase", len(records))
             return {"status": "success", "count": len(records)}
@@ -116,6 +151,31 @@ def get_quarterly_history(ticker: str) -> list:
     headers = {"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}"}
     try:
         resp = requests.get(url, headers=headers, timeout=10)
+        return resp.json() if resp.status_code == 200 else []
+    except Exception:
+        return []
+
+
+
+def get_all_recent_snapshots(limit: int = 1200) -> list:
+    if not is_configured():
+        return []
+    url = f"{SUPABASE_URL}/rest/v1/daily_stock_snapshots?order=snapshot_date.desc&limit={limit}"
+    headers = {"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}"}
+    try:
+        resp = requests.get(url, headers=headers, timeout=15)
+        return resp.json() if resp.status_code == 200 else []
+    except Exception:
+        return []
+
+
+def get_all_quarterly_fundamentals(limit: int = 2000) -> list:
+    if not is_configured():
+        return []
+    url = f"{SUPABASE_URL}/rest/v1/quarterly_fundamentals?order=quarter_period.desc&limit={limit}"
+    headers = {"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}"}
+    try:
+        resp = requests.get(url, headers=headers, timeout=15)
         return resp.json() if resp.status_code == 200 else []
     except Exception:
         return []
