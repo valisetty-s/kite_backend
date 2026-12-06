@@ -1251,8 +1251,14 @@ def post_supabase_snapshot():
     audit_updates = body.get("audit_metadata") or []
 
     daily_res = supabase_service.upsert_daily_snapshots(records) if records else {"status": "skipped", "count": 0}
+    derived_meta_res = daily_res.pop("audit_metadata", None) if isinstance(daily_res, dict) else None
     quarterly_res = supabase_service.upsert_quarterly_fundamentals(quarterly_records) if quarterly_records else {"status": "skipped", "count": 0}
-    meta_res = supabase_service.upsert_stock_audit_metadata(audit_updates) if audit_updates else {"status": "skipped", "count": 0}
+    if audit_updates:
+        meta_res = supabase_service.upsert_stock_audit_metadata(audit_updates)
+    elif isinstance(derived_meta_res, dict):
+        meta_res = derived_meta_res
+    else:
+        meta_res = {"status": "skipped", "count": 0}
 
     ok = any(r.get("status") == "success" for r in (daily_res, quarterly_res, meta_res))
     err_status = daily_res.get("status") or quarterly_res.get("status") or meta_res.get("status") or "error"
