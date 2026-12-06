@@ -99,34 +99,35 @@ def upsert_daily_snapshots(records: list) -> dict:
         if not item.get("created_at"):
             item["created_at"] = ts_ist
 
-        # Keep audit timestamp for stock_audit_metadata without sending unknown column to daily_stock_snapshots
+        # Keep audit timestamp in a side map without sending `_audit_ts` or `last_garp_audit_time` to daily_stock_snapshots
         audit_ts = r.get("last_garp_audit_time") or item.get("last_garp_audit_time") or ts_ist
-        item["_audit_ts"] = audit_ts
+        item.pop("_audit_ts", None)
         item.pop("last_garp_audit_time", None)
 
         prepared_records.append(item)
+        if item.get("ticker"):
+            has_explicit_flag = "missing_fundamentals" in item and isinstance(item["missing_fundamentals"], bool)
+            has_score = item.get("garp_score") is not None
+            if has_explicit_flag or has_score:
+                existing_rows_map[(ticker, snap_date + "::audit_ts")] = {
+                    "ticker": item["ticker"],
+                    "missing_fundamentals": bool(item["missing_fundamentals"]) if has_explicit_flag else (not has_score),
+                    "garp_score": item.get("garp_score"),
+                    "last_garp_audit_time": audit_ts,
+                }
 
     url = f"{SUPABASE_URL}/rest/v1/daily_stock_snapshots?on_conflict=ticker,snapshot_date"
     try:
         resp = requests.post(url, headers=headers, json=prepared_records, timeout=15)
         if resp.status_code in (200, 201, 204):
-            meta_updates = []
-            cleaned_snap_rows = []
-            for item in prepared_records:
-                audit_ts = item.pop("_audit_ts", ts_ist)
-                snap_clean = {k: v for k, v in item.items() if k != "last_garp_audit_time"}
-                cleaned_snap_rows.append(snap_clean)
-                if not snap_clean.get("ticker"):
-                    continue
-                has_explicit_flag = "missing_fundamentals" in snap_clean and isinstance(snap_clean["missing_fundamentals"], bool)
-                has_score = snap_clean.get("garp_score") is not None
-                if has_explicit_flag or has_score:
-                    meta_updates.append({
-                        "ticker": snap_clean["ticker"],
-                        "missing_fundamentals": bool(snap_clean["missing_fundamentals"]) if has_explicit_flag else (not has_score),
-                        "garp_score": snap_clean.get("garp_score"),
-                        "last_garp_audit_time": audit_ts,
-                    })
+            meta_updates = [
+                v for (k_t, k_d), v in existing_rows_map.items()
+                if str(k_d).endswith("::audit_ts")
+            ]
+            cleaned_snap_rows = [
+                {k: v for k, v in item.items() if k not in ("last_garp_audit_time", "_audit_ts")}
+                for item in prepared_records
+            ]
             meta_res = upsert_stock_audit_metadata(meta_updates) if meta_updates else {"status": "skipped", "count": 0}
             prune_stale_snapshots()
             return {"status": "success", "count": len(cleaned_snap_rows), "audit_metadata": meta_res}
