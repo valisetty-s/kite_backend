@@ -20,8 +20,31 @@ def is_configured() -> bool:
     return bool(SUPABASE_URL and SUPABASE_KEY)
 
 
+def _normalize_ist_seconds(ts_val=None) -> str:
+    if not ts_val:
+        return datetime.now(IST_TZ).replace(microsecond=0).isoformat()
+    if isinstance(ts_val, datetime):
+        dt = ts_val.astimezone(IST_TZ) if ts_val.tzinfo else ts_val.replace(tzinfo=IST_TZ)
+        return dt.replace(microsecond=0).isoformat()
+    s = str(ts_val).strip()
+    if not s:
+        return datetime.now(IST_TZ).replace(microsecond=0).isoformat()
+    try:
+        iso_s = s.replace("Z", "+00:00")
+        dt = datetime.fromisoformat(iso_s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=IST_TZ)
+        else:
+            dt = dt.astimezone(IST_TZ)
+        return dt.replace(microsecond=0).isoformat()
+    except Exception:
+        # Fallback: strip fractional seconds and normalize offset if present
+        s_clean = re.sub(r"\.\d+", "", s)
+        return s_clean
+
+
 def _now_ist_iso() -> str:
-    return datetime.now(IST_TZ).isoformat()
+    return _normalize_ist_seconds()
 
 
 def _now_ist_wall_str() -> str:
@@ -96,8 +119,7 @@ def upsert_daily_snapshots(records: list) -> dict:
         if "missing_fundamentals" in r and isinstance(r["missing_fundamentals"], bool):
             item["missing_fundamentals"] = r["missing_fundamentals"]
 
-        if not item.get("created_at"):
-            item["created_at"] = ts_ist
+        item["created_at"] = _normalize_ist_seconds(item.get("created_at") or ts_ist)
 
         # Keep audit timestamp in a side map without sending `_audit_ts` or `last_garp_audit_time` to daily_stock_snapshots
         audit_ts = r.get("last_garp_audit_time") or item.get("last_garp_audit_time") or ts_ist
@@ -181,8 +203,7 @@ def upsert_quarterly_fundamentals(records: list) -> dict:
             if col in item:
                 item[col] = _clamp_numeric_6_2(item[col])
 
-        if not item.get("created_at"):
-            item["created_at"] = ts_ist
+        item["created_at"] = _normalize_ist_seconds(item.get("created_at") or ts_ist)
 
         prepared_q.append(item)
 
@@ -313,7 +334,7 @@ def upsert_stock_audit_metadata(updates: list) -> dict:
             missing_bool = bool(base.get("missing_fundamentals", False))
 
         base["missing_fundamentals"] = missing_bool
-        base["last_fund_fetch_attempt"] = u.get("last_fund_fetch_attempt") or ts_ist
+        base["last_fund_fetch_attempt"] = _normalize_ist_seconds(u.get("last_fund_fetch_attempt") or ts_ist)
         base["last_fund_fetch_status"] = u.get("last_fund_fetch_status") or ("MISSING_FUNDAMENTALS" if missing_bool else "OK")
 
         if u.get("garp_score") is not None:
@@ -325,9 +346,11 @@ def upsert_stock_audit_metadata(updates: list) -> dict:
             base["latest_garp_score"] = _clamp_numeric_6_2(u["latest_garp_score"])
 
         if u.get("last_garp_audit_time"):
-            base["last_garp_audit_time"] = u["last_garp_audit_time"]
+            base["last_garp_audit_time"] = _normalize_ist_seconds(u["last_garp_audit_time"])
         elif u.get("garp_score") is not None or not missing_bool:
-            base["last_garp_audit_time"] = ts_ist
+            base["last_garp_audit_time"] = _normalize_ist_seconds(ts_ist)
+        elif base.get("last_garp_audit_time"):
+            base["last_garp_audit_time"] = _normalize_ist_seconds(base["last_garp_audit_time"])
 
         prev_fails = int(base.get("consecutive_fetch_failures") or 0)
         if "consecutive_fetch_failures" in u and u["consecutive_fetch_failures"] is not None:
@@ -335,7 +358,7 @@ def upsert_stock_audit_metadata(updates: list) -> dict:
         else:
             base["consecutive_fetch_failures"] = (prev_fails + 1) if missing_bool else 0
 
-        base["updated_at"] = ts_ist
+        base["updated_at"] = _normalize_ist_seconds(ts_ist)
         merged_by_ticker[t] = base
 
     prepared = list(merged_by_ticker.values())
