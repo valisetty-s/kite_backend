@@ -1245,6 +1245,8 @@ def post_supabase_snapshot():
     """Receives parsed stock snapshot records and quarterly fundamentals, forwarding to Supabase."""
     body = request.get_json(silent=True) or {}
     records = body.get("records", [])
+    if not records and body.get("ticker"):
+        records = [body]
     quarterly_records = body.get("quarterly_records", [])
 
     daily_res = supabase_service.upsert_daily_snapshots(records) if records else {"status": "skipped", "count": 0}
@@ -1257,6 +1259,15 @@ def post_supabase_snapshot():
         "daily": daily_res,
         "quarterly": quarterly_res
     })
+
+
+@app.route("/api/supabase/snapshots/missing-fundamentals", methods=["POST"])
+def post_missing_fundamentals():
+    """Updates missing_fundamentals boolean flags for daily stock snapshots."""
+    body = request.get_json(silent=True) or {}
+    updates = body.get("snapshots") or body.get("records") or []
+    res = supabase_service.update_missing_fundamentals_flags(updates)
+    return jsonify(res), (200 if res.get("status") in ("success", "skipped") else 500)
 
 
 @app.route("/api/supabase/history/<symbol>", methods=["GET"])

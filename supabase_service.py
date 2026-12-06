@@ -92,6 +92,8 @@ def upsert_daily_snapshots(records: list) -> dict:
         for k, v in r.items():
             if v is not None or k not in item:
                 item[k] = v
+        if "missing_fundamentals" in r and isinstance(r["missing_fundamentals"], bool):
+            item["missing_fundamentals"] = r["missing_fundamentals"]
 
         if not item.get("created_at"):
             item["created_at"] = ts_ist
@@ -234,3 +236,28 @@ def get_all_quarterly_fundamentals(limit: int = 2000) -> list:
         return resp.json() if resp.status_code == 200 else []
     except Exception:
         return []
+
+def update_missing_fundamentals_flags(updates: list) -> dict:
+    """Updates missing_fundamentals boolean on latest/today snapshot rows per ticker."""
+    if not is_configured() or not updates:
+        return {"status": "skipped", "count": 0}
+
+    headers = _get_headers()
+    today_str = datetime.now(IST_TZ).strftime("%Y-%m-%d")
+    records_to_upsert = []
+    for u in updates:
+        if not isinstance(u, dict):
+            continue
+        t = str(u.get("ticker", "")).strip().upper()
+        if not t:
+            continue
+        rec = {
+            "ticker": t,
+            "snapshot_date": str(u.get("snapshot_date") or today_str),
+            "missing_fundamentals": bool(u.get("missing_fundamentals")),
+        }
+        if u.get("garp_score") is not None:
+            rec["garp_score"] = u.get("garp_score")
+        records_to_upsert.append(rec)
+
+    return upsert_daily_snapshots(records_to_upsert)
