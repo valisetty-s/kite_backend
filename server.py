@@ -351,8 +351,28 @@ def _parse_quarter_label(header_text):
     return f"FY{short_fy}-{q}"
 
 
-def _fetch_screener_fundamentals(symbol):
-    """Scrapes public Screener.in page with consolidated & standalone attempts."""
+def _resolve_screener_slugs(clean_sym, headers):
+    discovered = []
+    try:
+        r = requests.get(
+            f"https://www.screener.in/api/company/search/?q={quote(clean_sym)}",
+            headers=headers,
+            timeout=6,
+        )
+        if r.status_code == 200:
+            items = r.json() if isinstance(r.json(), list) else []
+            for it in items[:4]:
+                u = (it.get("url") or "").strip()
+                m = re.search(r"/company/([^/]+)/", u)
+                if m:
+                    discovered.append(m.group(1))
+    except Exception as e:
+        logger.debug(f"Screener search API lookup failed for {clean_sym}: {e}")
+    return discovered
+
+
+def _fetch_screener_fundamentals(symbol, fallback_price=None):
+    """Scrapes public Screener.in page with consolidated, standalone & search-slug attempts."""
     clean_sym = re.sub(r"-(BE|SM|IL|BL|N1|N2)$", "", symbol.upper())
     slug = SCREENER_SYMBOL_OVERRIDES.get(clean_sym, clean_sym)
 
@@ -362,15 +382,14 @@ def _fetch_screener_fundamentals(symbol):
     }
 
     soup = None
-    urls_to_try = [
-        f"https://www.screener.in/company/{slug}/consolidated/",
-        f"https://www.screener.in/company/{slug}/",
-    ]
+    slug_candidates = [slug]
     if slug != clean_sym:
-        urls_to_try.extend([
-            f"https://www.screener.in/company/{clean_sym}/consolidated/",
-            f"https://www.screener.in/company/{clean_sym}/",
-        ])
+        slug_candidates.append(clean_sym)
+
+    urls_to_try = []
+    for s in slug_candidates:
+        urls_to_try.append(f"https://www.screener.in/company/{s}/consolidated/")
+        urls_to_try.append(f"https://www.screener.in/company/{s}/")
 
     for url in urls_to_try:
         try:
@@ -384,6 +403,22 @@ def _fetch_screener_fundamentals(symbol):
             logger.warning(f"Error fetching Screener URL {url}: {e}")
 
     if not soup:
+        for s in _resolve_screener_slugs(clean_sym, headers):
+            for suffix in ("consolidated/", ""):
+                u = f"https://www.screener.in/company/{s}/{suffix}"
+                try:
+                    resp = requests.get(u, headers=headers, timeout=12)
+                    if resp.status_code == 200:
+                        candidate = BeautifulSoup(resp.text, "html.parser")
+                        if candidate.select("#top-ratios li"):
+                            soup = candidate
+                            break
+                except Exception:
+                    pass
+            if soup:
+                break
+
+    if not soup:
         return None
 
     ratios = {}
@@ -394,7 +429,7 @@ def _fetch_screener_fundamentals(symbol):
             name_txt = name_el.get_text(strip=True)
             ratios[name_txt] = _parse_screener_num(val_el.get_text(" ", strip=True))
 
-    curr_price = ratios.get("Current Price")
+    curr_price = ratios.get("Current Price") or (float(fallback_price) if fallback_price else None)
     book_val = ratios.get("Book Value")
     price_to_book = round(curr_price / book_val, 2) if (curr_price and book_val and book_val > 0) else None
     market_cap = ratios.get("Market Cap")
@@ -695,8 +730,9 @@ def fetch_fundamentals():
         if cached and (time.time() - cached["timestamp"] < 43200):
             return jsonify(cached["data"])
 
+    ltp_param = request.args.get("ltp")
     try:
-        screener_data = _fetch_screener_fundamentals(clean_sym)
+        screener_data = _fetch_screener_fundamentals(clean_sym, fallback_price=ltp_param)
         if screener_data and (
             screener_data.get("trailing_pe") is not None
             or screener_data.get("roce") is not None
