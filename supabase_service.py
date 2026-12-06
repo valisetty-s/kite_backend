@@ -107,6 +107,21 @@ def upsert_daily_snapshots(records: list) -> dict:
     try:
         resp = requests.post(url, headers=headers, json=prepared_records, timeout=15)
         if resp.status_code in (200, 201, 204):
+            meta_updates = []
+            for item in prepared_records:
+                if not item.get("ticker"):
+                    continue
+                has_explicit_flag = "missing_fundamentals" in item and isinstance(item["missing_fundamentals"], bool)
+                has_score = item.get("garp_score") is not None
+                if has_explicit_flag or has_score or item.get("last_garp_audit_time"):
+                    meta_updates.append({
+                        "ticker": item["ticker"],
+                        "missing_fundamentals": bool(item["missing_fundamentals"]) if has_explicit_flag else (not has_score),
+                        "garp_score": item.get("garp_score"),
+                        "last_garp_audit_time": item.get("last_garp_audit_time") or ts_ist,
+                    })
+            if meta_updates:
+                upsert_stock_audit_metadata(meta_updates)
             prune_stale_snapshots()
             return {"status": "success", "count": len(prepared_records)}
         return {"status": "error", "code": resp.status_code, "error": resp.text[:200]}
@@ -237,27 +252,118 @@ def get_all_quarterly_fundamentals(limit: int = 2000) -> list:
     except Exception:
         return []
 
-def update_missing_fundamentals_flags(updates: list) -> dict:
-    """Updates missing_fundamentals boolean on latest/today snapshot rows per ticker."""
+
+def upsert_stock_audit_metadata(updates: list) -> dict:
+    """
+    Upserts mutable per-stock audit orchestration state into `stock_audit_metadata`
+    (1 row per ticker: missing_fundamentals, last_garp_audit_time, latest_garp_score,
+    last_fund_fetch_attempt, last_fund_fetch_status, consecutive_fetch_failures).
+    """
     if not is_configured() or not updates:
         return {"status": "skipped", "count": 0}
 
     headers = _get_headers()
-    today_str = datetime.now(IST_TZ).strftime("%Y-%m-%d")
-    records_to_upsert = []
+    ts_ist = _now_ist_iso()
+
+    tickers = list({
+        str(u.get("ticker", "")).strip().upper()
+        for u in updates
+        if isinstance(u, dict) and str(u.get("ticker", "")).strip()
+    })
+    if not tickers:
+        return {"status": "skipped", "count": 0}
+
+    existing_map = {}
+    try:
+        for i in range(0, len(tickers), 50):
+            batch_t = tickers[i:i + 50]
+            q_url = f"{SUPABASE_URL}/rest/v1/stock_audit_metadata?ticker=in.({','.join(batch_t)})&limit=1000"
+            get_resp = requests.get(q_url, headers=headers, timeout=10)
+            if get_resp.status_code == 200:
+                for row in get_resp.json():
+                    t_key = str(row.get("ticker", "")).strip().upper()
+                    if t_key:
+                        existing_map[t_key] = row
+    except Exception as e:
+        logger.warning("Could not pre-fetch existing stock_audit_metadata rows: %s", e)
+
+    merged_by_ticker = {}
     for u in updates:
         if not isinstance(u, dict):
             continue
         t = str(u.get("ticker", "")).strip().upper()
         if not t:
             continue
-        rec = {
-            "ticker": t,
-            "snapshot_date": str(u.get("snapshot_date") or today_str),
-            "missing_fundamentals": bool(u.get("missing_fundamentals")),
-        }
-        if u.get("garp_score") is not None:
-            rec["garp_score"] = u.get("garp_score")
-        records_to_upsert.append(rec)
 
-    return upsert_daily_snapshots(records_to_upsert)
+        base = dict(existing_map.get(t) or merged_by_ticker.get(t) or {"ticker": t})
+        base["ticker"] = t
+
+        if "missing_fundamentals" in u and u["missing_fundamentals"] is not None:
+            missing_bool = bool(u["missing_fundamentals"])
+        elif u.get("garp_score") is not None:
+            missing_bool = False
+        else:
+            missing_bool = bool(base.get("missing_fundamentals", False))
+
+        base["missing_fundamentals"] = missing_bool
+        base["last_fund_fetch_attempt"] = u.get("last_fund_fetch_attempt") or ts_ist
+        base["last_fund_fetch_status"] = u.get("last_fund_fetch_status") or ("MISSING_FUNDAMENTALS" if missing_bool else "OK")
+
+        if u.get("garp_score") is not None:
+            try:
+                base["latest_garp_score"] = _clamp_numeric_6_2(float(u["garp_score"]))
+            except (ValueError, TypeError):
+                pass
+        elif "latest_garp_score" in u and u["latest_garp_score"] is not None:
+            base["latest_garp_score"] = _clamp_numeric_6_2(u["latest_garp_score"])
+
+        if u.get("last_garp_audit_time"):
+            base["last_garp_audit_time"] = u["last_garp_audit_time"]
+        elif u.get("garp_score") is not None or not missing_bool:
+            base["last_garp_audit_time"] = ts_ist
+
+        prev_fails = int(base.get("consecutive_fetch_failures") or 0)
+        if "consecutive_fetch_failures" in u and u["consecutive_fetch_failures"] is not None:
+            base["consecutive_fetch_failures"] = int(u["consecutive_fetch_failures"])
+        else:
+            base["consecutive_fetch_failures"] = (prev_fails + 1) if missing_bool else 0
+
+        base["updated_at"] = ts_ist
+        merged_by_ticker[t] = base
+
+    prepared = list(merged_by_ticker.values())
+    if not prepared:
+        return {"status": "skipped", "count": 0}
+
+    url = f"{SUPABASE_URL}/rest/v1/stock_audit_metadata?on_conflict=ticker"
+    try:
+        resp = requests.post(url, headers=headers, json=prepared, timeout=15)
+        if resp.status_code in (200, 201, 204):
+            return {"status": "success", "count": len(prepared)}
+        logger.error("Failed upserting stock_audit_metadata (%s): %s", resp.status_code, resp.text[:200])
+        return {"status": "error", "code": resp.status_code, "error": resp.text[:200]}
+    except Exception as e:
+        logger.error("Exception upserting stock_audit_metadata: %s", str(e))
+        return {"status": "error", "error": str(e)}
+
+
+def update_missing_fundamentals_flags(updates: list) -> dict:
+    """Updates `stock_audit_metadata` flags for tickers."""
+    return upsert_stock_audit_metadata(updates)
+
+
+def get_stock_audit_metadata(limit: int = 1200) -> list:
+    """Fetches mutable audit metadata rows ordered by missing_fundamentals DESC, last_garp_audit_time ASC."""
+    if not is_configured():
+        return []
+    url = (
+        f"{SUPABASE_URL}/rest/v1/stock_audit_metadata"
+        f"?order=missing_fundamentals.desc,last_garp_audit_time.asc.nullsfirst&limit={limit}"
+    )
+    headers = {"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}"}
+    try:
+        resp = requests.get(url, headers=headers, timeout=15)
+        return resp.json() if resp.status_code == 200 else []
+    except Exception as e:
+        logger.warning("Could not fetch stock_audit_metadata: %s", e)
+        return []

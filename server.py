@@ -1242,31 +1242,38 @@ def exchange_and_fetch_holdings():
 
 @app.route("/api/supabase/snapshot", methods=["POST"])
 def post_supabase_snapshot():
-    """Receives parsed stock snapshot records and quarterly fundamentals, forwarding to Supabase."""
+    """Receives parsed stock snapshot records, quarterly fundamentals, and audit metadata."""
     body = request.get_json(silent=True) or {}
     records = body.get("records", [])
     if not records and body.get("ticker"):
         records = [body]
     quarterly_records = body.get("quarterly_records", [])
+    audit_updates = body.get("audit_metadata") or []
 
     daily_res = supabase_service.upsert_daily_snapshots(records) if records else {"status": "skipped", "count": 0}
     quarterly_res = supabase_service.upsert_quarterly_fundamentals(quarterly_records) if quarterly_records else {"status": "skipped", "count": 0}
+    meta_res = supabase_service.upsert_stock_audit_metadata(audit_updates) if audit_updates else {"status": "skipped", "count": 0}
+
+    ok = any(r.get("status") == "success" for r in (daily_res, quarterly_res, meta_res))
+    err_status = daily_res.get("status") or quarterly_res.get("status") or meta_res.get("status") or "error"
 
     return jsonify({
-        "status": "success" if (daily_res.get("status") == "success" or quarterly_res.get("status") == "success") else daily_res.get("status", "error"),
+        "status": "success" if ok else err_status,
         "daily_count": daily_res.get("count", 0),
         "quarterly_count": quarterly_res.get("count", 0),
+        "metadata_count": meta_res.get("count", 0),
         "daily": daily_res,
-        "quarterly": quarterly_res
+        "quarterly": quarterly_res,
+        "audit_metadata": meta_res
     })
 
 
 @app.route("/api/supabase/snapshots/missing-fundamentals", methods=["POST"])
 def post_missing_fundamentals():
-    """Updates missing_fundamentals boolean flags for daily stock snapshots."""
+    """Updates missing_fundamentals and audit timestamps in `stock_audit_metadata`."""
     body = request.get_json(silent=True) or {}
     updates = body.get("snapshots") or body.get("records") or []
-    res = supabase_service.update_missing_fundamentals_flags(updates)
+    res = supabase_service.upsert_stock_audit_metadata(updates)
     return jsonify(res), (200 if res.get("status") in ("success", "skipped") else 500)
 
 
@@ -1280,15 +1287,18 @@ def get_supabase_history(symbol):
 
 @app.route("/api/supabase/analytics", methods=["GET"])
 def get_supabase_analytics():
-    """Returns aggregated daily snapshot history and quarterly fundamentals for all stocks."""
+    """Returns aggregated daily snapshot history, quarterly fundamentals, and audit metadata."""
     snap_limit = int(request.args.get("snap_limit", 1200))
     q_limit = int(request.args.get("q_limit", 2000))
+    meta_limit = int(request.args.get("meta_limit", 1200))
     snapshots = supabase_service.get_all_recent_snapshots(limit=snap_limit)
     quarters = supabase_service.get_all_quarterly_fundamentals(limit=q_limit)
+    audit_metadata = supabase_service.get_stock_audit_metadata(limit=meta_limit)
     return jsonify({
         "status": "success",
         "snapshots": snapshots,
-        "quarters": quarters
+        "quarters": quarters,
+        "audit_metadata": audit_metadata
     })
 
 
