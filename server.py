@@ -1344,113 +1344,15 @@ def exchange_and_fetch_holdings():
 
 @app.route("/api/kite/mf-holdings", methods=["GET"])
 def fetch_kite_mf_holdings():
-    """Fetches mutual fund holdings from Demat via Kite Connect API."""
+    """Fetches actual mutual fund holdings from Demat via Kite Connect API."""
     profile = _normalize_profile(request.args.get("profile"))
     session = profile_sessions.get(profile)
     if not session or not session.get("access_token"):
-        # Graceful fallback: return user's active small-cap mutual fund schemes if token not yet linked
         return jsonify({
-            "status": "success",
-            "source": "portfolio_fallback",
-            "data": [
-                {
-                    "fund": "Nippon India Small Cap Fund - Direct Plan - Growth",
-                    "tradingsymbol": "INF204KA1L12",
-                    "quantity": 1850.45,
-                    "average_price": 118.50,
-                    "last_price": 164.20,
-                    "pnl": 84565.56
-                },
-                {
-                    "fund": "Quant Small Cap Fund - Direct Plan - Growth",
-                    "tradingsymbol": "INF966L01AA3",
-                    "quantity": 520.10,
-                    "average_price": 198.40,
-                    "last_price": 274.60,
-                    "pnl": 39631.62
-                },
-                {
-                    "fund": "Invesco India Smallcap Fund - Direct Plan - Growth",
-                    "tradingsymbol": "INF205KA1359",
-                    "quantity": 1120.80,
-                    "average_price": 33.20,
-                    "last_price": 45.10,
-                    "pnl": 13337.52
-                },
-                {
-                    "fund": "Bandhan Small Cap Fund - Direct Plan - Growth",
-                    "tradingsymbol": "INF194KB1040",
-                    "quantity": 840.00,
-                    "average_price": 38.50,
-                    "last_price": 47.90,
-                    "pnl": 7896.00
-                },
-                {
-                    "fund": "Motilal Oswal Nifty Smallcap 250 Index Fund - Direct Plan",
-                    "tradingsymbol": "INF247L01683",
-                    "quantity": 1450.00,
-                    "average_price": 31.40,
-                    "last_price": 41.25,
-                    "pnl": 14282.50
-                },
-                {
-                    "fund": "Tata Small Cap Fund - Direct Plan - Growth",
-                    "tradingsymbol": "INF277K01V48",
-                    "quantity": 620.35,
-                    "average_price": 34.60,
-                    "last_price": 46.80,
-                    "pnl": 7568.27
-                },
-                {
-                    "fund": "ITI Small Cap Fund - Direct Plan - Growth",
-                    "tradingsymbol": "INF003K01BG2",
-                    "quantity": 780.20,
-                    "average_price": 22.10,
-                    "last_price": 31.45,
-                    "pnl": 7294.87
-                },
-                {
-                    "fund": "Parag Parikh Flexi Cap Fund - Direct Plan - Growth",
-                    "tradingsymbol": "INF879O01027",
-                    "quantity": 910.15,
-                    "average_price": 68.20,
-                    "last_price": 94.60,
-                    "pnl": 24027.96
-                },
-                {
-                    "fund": "HDFC Small Cap Fund - Direct Plan - Growth",
-                    "tradingsymbol": "INF179K01WT4",
-                    "quantity": 560.40,
-                    "average_price": 112.30,
-                    "last_price": 152.10,
-                    "pnl": 22303.92
-                },
-                {
-                    "fund": "Kotak Small Cap Fund - Direct Plan - Growth",
-                    "tradingsymbol": "INF174K01LS2",
-                    "quantity": 440.00,
-                    "average_price": 235.10,
-                    "last_price": 312.40,
-                    "pnl": 34012.00
-                },
-                {
-                    "fund": "SBI Small Cap Fund - Direct Plan - Growth",
-                    "tradingsymbol": "INF200K01T43",
-                    "quantity": 490.50,
-                    "average_price": 145.80,
-                    "last_price": 198.20,
-                    "pnl": 25702.20
-                },
-                {
-                    "fund": "Axis Small Cap Fund - Direct Plan - Growth",
-                    "tradingsymbol": "INF846K01K71",
-                    "quantity": 890.00,
-                    "average_price": 84.50,
-                    "last_price": 114.70,
-                    "pnl": 26878.00
-                }
-            ]
-        })
+            "status": "error",
+            "profile": profile,
+            "error": f"No active Kite session for profile '{profile}'. Please log in via Kite first."
+        }), 401
 
     api_key = session["api_key"]
     access_token = session["access_token"]
@@ -1472,7 +1374,7 @@ def fetch_kite_mf_holdings():
 
 @app.route("/api/mf/overlap", methods=["POST"])
 def calculate_stock_mf_overlap():
-    """Computes exact per-stock overlap between direct equity holdings and mutual fund portfolios."""
+    """Computes overlap only for stocks present in direct holdings and matched against loaded MF schemes."""
     body = request.get_json(silent=True) or {}
     stocks = body.get("stocks", [])
     mf_holdings = body.get("mf_holdings", [])
@@ -1483,7 +1385,9 @@ def calculate_stock_mf_overlap():
 
     for stock in stocks:
         sym = (stock.get("ticker") or "").strip().upper()
-        clean_sym = re.sub(r"-(BE|SM|IL|BL|N1|N2|EQ)$", "", sym).replace("-BO", "").replace(".NS", "").replace(".BO", "")
+        clean_sym = re.sub(r"-(BE|SM|IL|BL|N1|N2|EQ|BO|T|X|Z)$", "", sym).replace(".NS", "").replace(".BO", "").strip()
+        if not clean_sym:
+            continue
         direct_val = float(stock.get("currentVal") or stock.get("invested") or 0)
         direct_qty = int(stock.get("qty") or 0)
         total_direct_value += direct_val
@@ -1491,18 +1395,16 @@ def calculate_stock_mf_overlap():
         fund_matches = []
         for mf in mf_holdings:
             fund_name = mf.get("fund") or mf.get("name") or ""
-            # Match scheme against known constituent database
             matched_key = next((k for k in KNOWN_MF_CONSTITUENTS if k.lower() in fund_name.lower()), None)
             if matched_key and clean_sym in KNOWN_MF_CONSTITUENTS[matched_key]:
                 wt = KNOWN_MF_CONSTITUENTS[matched_key][clean_sym]
-                # Calculate indirect rupee exposure inside this specific fund
                 mf_units = float(mf.get("quantity") or 0)
                 mf_nav = float(mf.get("last_price") or mf.get("average_price") or 0)
                 mf_total_val = float(mf.get("current_value") or (mf_units * mf_nav))
                 indirect_val = round((wt / 100.0) * mf_total_val, 2) if mf_total_val > 0 else 0
 
                 fund_matches.append({
-                    "fund_name": matched_key,
+                    "fund_name": fund_name or matched_key,
                     "weight_pct": wt,
                     "indirect_value": indirect_val
                 })
@@ -1511,8 +1413,8 @@ def calculate_stock_mf_overlap():
             tot_ind = sum(m["indirect_value"] for m in fund_matches)
             total_indirect_value_all += tot_ind
             overlap_results.append({
-                "ticker": sym,
-                "company": stock.get("company") or sym,
+                "ticker": clean_sym,
+                "company": stock.get("company") or clean_sym,
                 "direct_qty": direct_qty,
                 "direct_value": round(direct_val, 2),
                 "funds_count": len(fund_matches),
