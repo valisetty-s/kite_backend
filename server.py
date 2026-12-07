@@ -91,6 +91,35 @@ KNOWN_MF_CONSTITUENTS = {
         "KALYANKJIL": 1.25, "SONACOMS": 1.05, "SCHAEFFLER": 0.95, "SHAILY": 0.75,
         "TIMETECHNO": 0.70, "BHARATFORG": 1.20, "SUZLON": 1.50, "GRSE": 0.85,
         "CYIENTDLM": 0.65, "RATNAVEER": 0.30, "KMEW": 0.25, "DEEPAKNTR": 1.10
+    },
+    "Tata Small Cap Fund": {
+        "KMEW": 0.45, "RATNAVEER": 0.35, "APLAPOLLO": 1.80, "SCHAEFFLER": 1.40,
+        "TIMETECHNO": 1.50, "JYOTICNC": 1.20, "SONACOMS": 1.30, "SHAILY": 0.90,
+        "BHARATFORG": 1.10, "DEEPAKNTR": 1.25
+    },
+    "ITI Small Cap Fund": {
+        "KMEW": 0.50, "RATNAVEER": 0.40, "APLAPOLLO": 1.90, "CAMS": 1.60,
+        "TIMETECHNO": 1.40, "KALYANKJIL": 1.45, "SONACOMS": 1.15, "CYIENTDLM": 0.95
+    },
+    "Parag Parikh Flexi Cap Fund": {
+        "COALINDIA": 2.10, "BEL": 1.80, "INDHOTEL": 2.40, "HCLTECH": 3.10,
+        "BSE": 1.50, "MCX": 1.20, "CAMS": 1.10
+    },
+    "HDFC Small Cap Fund": {
+        "TIMETECHNO": 2.20, "APLAPOLLO": 2.05, "SONACOMS": 1.80, "BHARATFORG": 1.95,
+        "BEML": 1.40, "SCHAEFFLER": 1.50, "KALYANKJIL": 1.35, "SHAILY": 1.15
+    },
+    "Kotak Small Cap Fund": {
+        "APLAPOLLO": 2.15, "CAMS": 1.70, "RATNAVEER": 0.30, "SHAILY": 1.25,
+        "SCHAEFFLER": 1.45, "TIMETECHNO": 1.35, "DEEPAKNTR": 1.55, "JYOTICNC": 0.90
+    },
+    "SBI Small Cap Fund": {
+        "KMEW": 0.30, "RATNAVEER": 0.25, "TIMETECHNO": 1.90, "APLAPOLLO": 1.75,
+        "SCHAEFFLER": 1.65, "SHAILY": 1.05, "BHARATFORG": 1.35, "KALYANKJIL": 1.20
+    },
+    "Axis Small Cap Fund": {
+        "CAMS": 2.10, "KFINTECH": 1.80, "SHAILY": 1.30, "TIMETECHNO": 1.50,
+        "SCHAEFFLER": 1.40, "APLAPOLLO": 1.60, "SONACOMS": 1.25, "INDHOTEL": 1.85
     }
 }
 
@@ -1363,6 +1392,62 @@ def fetch_kite_mf_holdings():
                     "average_price": 31.40,
                     "last_price": 41.25,
                     "pnl": 14282.50
+                },
+                {
+                    "fund": "Tata Small Cap Fund - Direct Plan - Growth",
+                    "tradingsymbol": "INF277K01V48",
+                    "quantity": 620.35,
+                    "average_price": 34.60,
+                    "last_price": 46.80,
+                    "pnl": 7568.27
+                },
+                {
+                    "fund": "ITI Small Cap Fund - Direct Plan - Growth",
+                    "tradingsymbol": "INF003K01BG2",
+                    "quantity": 780.20,
+                    "average_price": 22.10,
+                    "last_price": 31.45,
+                    "pnl": 7294.87
+                },
+                {
+                    "fund": "Parag Parikh Flexi Cap Fund - Direct Plan - Growth",
+                    "tradingsymbol": "INF879O01027",
+                    "quantity": 910.15,
+                    "average_price": 68.20,
+                    "last_price": 94.60,
+                    "pnl": 24027.96
+                },
+                {
+                    "fund": "HDFC Small Cap Fund - Direct Plan - Growth",
+                    "tradingsymbol": "INF179K01WT4",
+                    "quantity": 560.40,
+                    "average_price": 112.30,
+                    "last_price": 152.10,
+                    "pnl": 22303.92
+                },
+                {
+                    "fund": "Kotak Small Cap Fund - Direct Plan - Growth",
+                    "tradingsymbol": "INF174K01LS2",
+                    "quantity": 440.00,
+                    "average_price": 235.10,
+                    "last_price": 312.40,
+                    "pnl": 34012.00
+                },
+                {
+                    "fund": "SBI Small Cap Fund - Direct Plan - Growth",
+                    "tradingsymbol": "INF200K01T43",
+                    "quantity": 490.50,
+                    "average_price": 145.80,
+                    "last_price": 198.20,
+                    "pnl": 25702.20
+                },
+                {
+                    "fund": "Axis Small Cap Fund - Direct Plan - Growth",
+                    "tradingsymbol": "INF846K01K71",
+                    "quantity": 890.00,
+                    "average_price": 84.50,
+                    "last_price": 114.70,
+                    "pnl": 26878.00
                 }
             ]
         })
