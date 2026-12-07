@@ -1294,11 +1294,17 @@ def exchange_and_fetch_holdings():
     if not access_token:
         return jsonify({"error": "Missing access_token."}), 502
 
-    profile_sessions[profile_norm] = {
+    session_payload = {
         "access_token": access_token,
         "api_key": active_key,
         "updated_at": time.time(),
     }
+    profile_sessions[profile_norm] = session_payload
+    try:
+        with open(f"/tmp/kite_session_{profile_norm}.json", "w", encoding="utf-8") as sf:
+            json.dump(session_payload, sf)
+    except Exception:
+        pass
 
     try:
         holdings_resp = requests.get(
@@ -1329,12 +1335,28 @@ def exchange_and_fetch_holdings():
         for h in holdings_data.get("data", [])
     ]
 
+    # Also pull MF holdings right away in the same session
+    mf_list = []
+    try:
+        mf_resp = requests.get(
+            KITE_MF_HOLDINGS_URL,
+            headers={"X-Kite-Version": "3", "Authorization": f"token {active_key}:{access_token}"},
+            timeout=15,
+        )
+        mf_json = mf_resp.json()
+        if mf_resp.status_code == 200 and mf_json.get("status") == "success" and isinstance(mf_json.get("data"), list):
+            mf_list = mf_json["data"]
+    except Exception as e:
+        logger.debug(f"MF holdings fetch during exchange skipped/failed: {e}")
+
     return jsonify({
         "status": "success",
         "profile": profile_norm,
         "broker": broker_name,
         "count": len(simplified),
         "holdings": simplified,
+        "mf_count": len(mf_list),
+        "mf_holdings": mf_list,
         "user": {
             "user_name": token_data["data"].get("user_name", ""),
             "user_id": token_data["data"].get("user_id", ""),
@@ -1347,6 +1369,15 @@ def fetch_kite_mf_holdings():
     """Fetches actual mutual fund holdings from Demat via Kite Connect API."""
     profile = _normalize_profile(request.args.get("profile"))
     session = profile_sessions.get(profile)
+    if not session:
+        try:
+            with open(f"/tmp/kite_session_{profile}.json", "r", encoding="utf-8") as sf:
+                loaded = json.load(sf)
+                if loaded and loaded.get("access_token") and loaded.get("api_key"):
+                    session = loaded
+                    profile_sessions[profile] = loaded
+        except Exception:
+            pass
     if not session or not session.get("access_token"):
         return jsonify({
             "status": "error",
