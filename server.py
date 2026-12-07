@@ -59,69 +59,7 @@ KITE_HOLDINGS_URL = "https://api.kite.trade/portfolio/holdings"
 KITE_MF_HOLDINGS_URL = "https://api.kite.trade/mf/holdings"
 
 # Benchmark constituent holdings for popular Indian small-cap and core mutual funds
-KNOWN_MF_CONSTITUENTS = {
-    "Nippon India Small Cap Fund": {
-        "KMEW": 0.42, "RATNAVEER": 0.38, "TIMETECHNO": 1.85, "APLAPOLLO": 1.65,
-        "CAMS": 1.42, "SONACOMS": 1.25, "DIACABS": 0.75, "SHAILY": 1.10,
-        "KALYANKJIL": 1.55, "SCHAEFFLER": 1.30, "JYOTICNC": 0.95, "BBOX": 0.85,
-        "BHARATFORG": 1.40, "BEML": 1.15, "BEL": 1.75, "DEEPAKNTR": 1.60,
-        "BALAMINES": 0.70, "CENTUM": 0.65, "CYIENTDLM": 0.80, "AZAD": 0.72,
-        "AEQUS": 0.68, "AEROFLEX": 0.55, "MANORAMA": 0.92, "ADFFOODS": 0.82
-    },
-    "Quant Small Cap Fund": {
-        "APLAPOLLO": 2.45, "CGPOWER": 1.95, "BSE": 2.15, "MCX": 1.85,
-        "TIMETECHNO": 2.10, "KMEW": 0.55, "RATNAVEER": 0.45, "HFCL": 1.35,
-        "SUZLON": 2.60, "BEL": 2.20, "GRSE": 1.45, "COALINDIA": 2.80,
-        "NEOGEN": 1.10, "ASTRAMICRO": 1.25, "BHARATFORG": 1.65, "AETHER": 0.95
-    },
-    "Invesco India Smallcap Fund": {
-        "CAMS": 2.25, "KFINTECH": 1.95, "SHAILY": 1.45, "SCHAEFFLER": 1.80,
-        "RATNAVEER": 0.52, "KMEW": 0.48, "APLAPOLLO": 2.10, "TIMETECHNO": 1.60,
-        "SONACOMS": 1.75, "DEEPAKNTR": 1.90, "INDHOTEL": 2.05, "CYIENTDLM": 1.15,
-        "JYOTICNC": 1.30, "AZAD": 1.05, "SSWL": 0.85, "AEQUS": 0.75
-    },
-    "Bandhan Small Cap Fund": {
-        "APLAPOLLO": 2.30, "TIMETECHNO": 1.75, "CAMS": 1.85, "SHAILY": 1.35,
-        "KMEW": 0.35, "KALYANKJIL": 1.90, "SCHAEFFLER": 1.60, "SONACOMS": 1.40,
-        "BHARATFORG": 1.55, "JYOTICNC": 1.10, "BBOX": 0.75, "INDHOTEL": 1.70,
-        "RATNAVEER": 0.40
-    },
-    "Motilal Oswal Nifty Smallcap 250 Index": {
-        "APLAPOLLO": 1.40, "CAMS": 1.15, "BSE": 1.35, "MCX": 1.10,
-        "KALYANKJIL": 1.25, "SONACOMS": 1.05, "SCHAEFFLER": 0.95, "SHAILY": 0.75,
-        "TIMETECHNO": 0.70, "BHARATFORG": 1.20, "SUZLON": 1.50, "GRSE": 0.85,
-        "CYIENTDLM": 0.65, "RATNAVEER": 0.30, "KMEW": 0.25, "DEEPAKNTR": 1.10
-    },
-    "Tata Small Cap Fund": {
-        "KMEW": 0.45, "RATNAVEER": 0.35, "APLAPOLLO": 1.80, "SCHAEFFLER": 1.40,
-        "TIMETECHNO": 1.50, "JYOTICNC": 1.20, "SONACOMS": 1.30, "SHAILY": 0.90,
-        "BHARATFORG": 1.10, "DEEPAKNTR": 1.25
-    },
-    "ITI Small Cap Fund": {
-        "KMEW": 0.50, "RATNAVEER": 0.40, "APLAPOLLO": 1.90, "CAMS": 1.60,
-        "TIMETECHNO": 1.40, "KALYANKJIL": 1.45, "SONACOMS": 1.15, "CYIENTDLM": 0.95
-    },
-    "Parag Parikh Flexi Cap Fund": {
-        "COALINDIA": 2.10, "BEL": 1.80, "INDHOTEL": 2.40, "HCLTECH": 3.10,
-        "BSE": 1.50, "MCX": 1.20, "CAMS": 1.10
-    },
-    "HDFC Small Cap Fund": {
-        "TIMETECHNO": 2.20, "APLAPOLLO": 2.05, "SONACOMS": 1.80, "BHARATFORG": 1.95,
-        "BEML": 1.40, "SCHAEFFLER": 1.50, "KALYANKJIL": 1.35, "SHAILY": 1.15
-    },
-    "Kotak Small Cap Fund": {
-        "APLAPOLLO": 2.15, "CAMS": 1.70, "RATNAVEER": 0.30, "SHAILY": 1.25,
-        "SCHAEFFLER": 1.45, "TIMETECHNO": 1.35, "DEEPAKNTR": 1.55, "JYOTICNC": 0.90
-    },
-    "SBI Small Cap Fund": {
-        "KMEW": 0.30, "RATNAVEER": 0.25, "TIMETECHNO": 1.90, "APLAPOLLO": 1.75,
-        "SCHAEFFLER": 1.65, "SHAILY": 1.05, "BHARATFORG": 1.35, "KALYANKJIL": 1.20
-    },
-    "Axis Small Cap Fund": {
-        "CAMS": 2.10, "KFINTECH": 1.80, "SHAILY": 1.30, "TIMETECHNO": 1.50,
-        "SCHAEFFLER": 1.40, "APLAPOLLO": 1.60, "SONACOMS": 1.25, "INDHOTEL": 1.85
-    }
-}
+KNOWN_MF_CONSTITUENTS = {}
 
 # In-memory session store per profile: { "self": {"access_token": ..., "api_key": ...}, "wife": ... }
 profile_sessions = {}
@@ -1337,17 +1275,22 @@ def exchange_and_fetch_holdings():
 
     # Also pull MF holdings right away in the same session
     mf_list = []
+    mf_error = None
     try:
         mf_resp = requests.get(
             KITE_MF_HOLDINGS_URL,
             headers={"X-Kite-Version": "3", "Authorization": f"token {active_key}:{access_token}"},
             timeout=15,
         )
-        mf_json = mf_resp.json()
+        mf_json = mf_resp.json() if mf_resp.text else {}
         if mf_resp.status_code == 200 and mf_json.get("status") == "success" and isinstance(mf_json.get("data"), list):
             mf_list = mf_json["data"]
+        else:
+            mf_error = mf_json.get("message") or mf_json.get("error") or f"Kite MF API HTTP {mf_resp.status_code}"
+            logger.warning(f"Kite MF holdings during exchange: {mf_error}")
     except Exception as e:
-        logger.debug(f"MF holdings fetch during exchange skipped/failed: {e}")
+        mf_error = str(e)
+        logger.warning(f"MF holdings fetch during exchange failed: {e}")
 
     return jsonify({
         "status": "success",
@@ -1357,6 +1300,7 @@ def exchange_and_fetch_holdings():
         "holdings": simplified,
         "mf_count": len(mf_list),
         "mf_holdings": mf_list,
+        "mf_error": mf_error,
         "user": {
             "user_name": token_data["data"].get("user_name", ""),
             "user_id": token_data["data"].get("user_id", ""),
