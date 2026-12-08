@@ -1422,17 +1422,14 @@ def fetch_mf_constituents():
             "fund": scheme_name,
             "isin": isin,
             "holdings": [],
-            "note": "GEMINI_API_KEY not configured on backend; attach scheme holdings JSON/CSV to compute stock-level weights."
+            "note": "GEMINI_API_KEY not configured on backend; set GEMINI_API_KEY or attach scheme holdings to view stock weights."
         })
 
     prompt = (
-        f"Mutual Fund Scheme: {scheme_name} (ISIN: {isin})
-"
-        f"Recent Search Headlines: {snippets}
-"
+        f"Mutual Fund Scheme: {scheme_name} (ISIN: {isin})\n"
+        f"Recent Search Headlines: {snippets}\n"
         "Extract ONLY verifiable Indian equity holdings and portfolio weight percentages (%) if explicitly known from reliable disclosures; "
-        "do NOT guess or fabricate weights if unknown. Return JSON matching:
-"
+        "do NOT guess or fabricate weights if unknown. Return JSON matching: "
         '{"holdings": [{"ticker": "SYMBOL", "company": "Name", "weight_pct": 1.25}], "source_note": "short note"}'
     )
     try:
