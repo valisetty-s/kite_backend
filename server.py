@@ -1365,7 +1365,7 @@ def fetch_kite_mf_holdings():
 
 @app.route("/api/mf/overlap", methods=["POST"])
 def calculate_stock_mf_overlap():
-    """Computes overlap only for stocks present in direct holdings and matched against loaded MF schemes."""
+    """Computes overlap between direct equity holdings and loaded MF holdings."""
     body = request.get_json(silent=True) or {}
     stocks = body.get("stocks", [])
     mf_holdings = body.get("mf_holdings", [])
@@ -1385,18 +1385,30 @@ def calculate_stock_mf_overlap():
 
         fund_matches = []
         for mf in mf_holdings:
-            fund_name = mf.get("fund") or mf.get("name") or ""
-            matched_key = next((k for k in KNOWN_MF_CONSTITUENTS if k.lower() in fund_name.lower()), None)
-            if matched_key and clean_sym in KNOWN_MF_CONSTITUENTS[matched_key]:
-                wt = KNOWN_MF_CONSTITUENTS[matched_key][clean_sym]
-                mf_units = float(mf.get("quantity") or 0)
-                mf_nav = float(mf.get("last_price") or mf.get("average_price") or 0)
+            fund_name = mf.get("fund") or mf.get("name") or mf.get("tradingsymbol") or ""
+            # Check if scheme has an explicit holdings/constituents list attached
+            scheme_holdings = mf.get("holdings") or mf.get("constituents") or []
+            matched_wt = None
+            if isinstance(scheme_holdings, list):
+                for ch in scheme_holdings:
+                    ch_sym = re.sub(r"-(BE|SM|IL|BL|N1|N2|EQ|BO|T|X|Z)$", "", str(ch.get("ticker") or ch.get("tradingsymbol") or ch.get("symbol") or "").upper()).replace(".NS", "").replace(".BO", "").strip()
+                    if ch_sym == clean_sym:
+                        matched_wt = float(ch.get("weight_pct") or ch.get("weight") or 0)
+                        break
+            if matched_wt is None and KNOWN_MF_CONSTITUENTS:
+                matched_key = next((k for k in KNOWN_MF_CONSTITUENTS if k.lower() in fund_name.lower()), None)
+                if matched_key and clean_sym in KNOWN_MF_CONSTITUENTS[matched_key]:
+                    matched_wt = KNOWN_MF_CONSTITUENTS[matched_key][clean_sym]
+
+            if matched_wt is not None:
+                mf_units = float(mf.get("quantity") or mf.get("units") or 0)
+                mf_nav = float(mf.get("last_price") or mf.get("nav") or mf.get("average_price") or 0)
                 mf_total_val = float(mf.get("current_value") or (mf_units * mf_nav))
-                indirect_val = round((wt / 100.0) * mf_total_val, 2) if mf_total_val > 0 else 0
+                indirect_val = round((matched_wt / 100.0) * mf_total_val, 2) if mf_total_val > 0 else 0
 
                 fund_matches.append({
-                    "fund_name": fund_name or matched_key,
-                    "weight_pct": wt,
+                    "fund_name": fund_name,
+                    "weight_pct": matched_wt,
                     "indirect_value": indirect_val
                 })
 
