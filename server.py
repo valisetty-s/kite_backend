@@ -488,6 +488,8 @@ def _fetch_screener_fundamentals(symbol, fallback_price=None):
             if y3_val is not None:
                 earn_growth_3y = y3_val / 100.0
 
+    order_book_cr = None
+    book_to_bill = None
     rev_growth_2q = None
     earn_growth_2q = None
     quarterly_records = []
