@@ -1190,7 +1190,13 @@ def exchange_and_fetch_holdings():
     if not request_token:
         return jsonify({"error": "request_token is required"}), 400
 
-    profile_norm, active_key, active_secret = _resolve_kite_credentials(body.get("profile"))
+    raw_profile = body.get("profile") or "self"
+    scope = (body.get("scope") or "").strip().lower()
+    is_mf_scope = scope == "mf" or str(raw_profile).lower().endswith("_mf")
+    base_profile = re.sub(r"_mf$", "", str(raw_profile), flags=re.IGNORECASE)
+
+    profile_norm, active_key, active_secret = _resolve_kite_credentials(base_profile)
+    session_key = f"{profile_norm}_mf" if is_mf_scope else profile_norm
     broker_name = (body.get("broker") or "kite").strip().lower()
 
     if not active_key or not active_secret:
@@ -1253,11 +1259,12 @@ def exchange_and_fetch_holdings():
     session_payload = {
         "access_token": access_token,
         "api_key": active_key,
+        "scope": "mf" if is_mf_scope else "equity",
         "updated_at": time.time(),
     }
-    profile_sessions[profile_norm] = session_payload
+    profile_sessions[session_key] = session_payload
     try:
-        with open(f"/tmp/kite_session_{profile_norm}.json", "w", encoding="utf-8") as sf:
+        with open(f"/tmp/kite_session_{session_key}.json", "w", encoding="utf-8") as sf:
             json.dump(session_payload, sf)
     except Exception:
         pass
@@ -1328,23 +1335,41 @@ def exchange_and_fetch_holdings():
 
 @app.route("/api/kite/mf-holdings", methods=["GET"])
 def fetch_kite_mf_holdings():
-    """Fetches actual mutual fund holdings from Demat via Kite Connect API."""
-    profile = _normalize_profile(request.args.get("profile"))
-    session = profile_sessions.get(profile)
+    """Fetches actual mutual fund holdings from Demat via Kite Connect API using dedicated MF session if available."""
+    raw_p = request.args.get("profile") or "self"
+    base_p = _normalize_profile(re.sub(r"_mf$", "", str(raw_p), flags=re.IGNORECASE))
+    mf_session_key = f"{base_p}_mf"
+    strict_mf = request.args.get("dedicated", "").lower() in ("1", "true", "yes")
+
+    session = profile_sessions.get(mf_session_key)
     if not session:
         try:
-            with open(f"/tmp/kite_session_{profile}.json", "r", encoding="utf-8") as sf:
+            with open(f"/tmp/kite_session_{mf_session_key}.json", "r", encoding="utf-8") as sf:
                 loaded = json.load(sf)
                 if loaded and loaded.get("access_token") and loaded.get("api_key"):
                     session = loaded
-                    profile_sessions[profile] = loaded
+                    profile_sessions[mf_session_key] = loaded
         except Exception:
             pass
+
+    if not session and not strict_mf:
+        session = profile_sessions.get(base_p)
+        if not session:
+            try:
+                with open(f"/tmp/kite_session_{base_p}.json", "r", encoding="utf-8") as sf:
+                    loaded = json.load(sf)
+                    if loaded and loaded.get("access_token") and loaded.get("api_key"):
+                        session = loaded
+                        profile_sessions[base_p] = loaded
+            except Exception:
+                pass
+
     if not session or not session.get("access_token"):
         return jsonify({
             "status": "error",
-            "profile": profile,
-            "error": f"No active Kite session for profile '{profile}'. Please log in via Kite first."
+            "profile": base_p,
+            "mf_session_key": mf_session_key,
+            "error": f"No active dedicated Mutual Funds Kite session for '{base_p}'. Please log in via the Mutual Funds Kite Login button."
         }), 401
 
     api_key = session["api_key"]
