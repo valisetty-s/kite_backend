@@ -719,8 +719,13 @@ def _fetch_screener_fundamentals(symbol, fallback_price=None):
     }
 
 
+import threading
+_fund_fetch_lock = threading.Lock()
+_last_fund_req_ts = 0.0
+
 @app.route("/api/fundamentals", methods=["GET"])
 def fetch_fundamentals():
+    global _last_fund_req_ts
     symbol = request.args.get("symbol", "").strip().upper()
     force_refresh = request.args.get("force", "").lower() in ("1", "true", "yes") or request.args.get("refresh", "").lower() in ("1", "true", "yes")
 
@@ -731,8 +736,19 @@ def fetch_fundamentals():
 
     if not force_refresh:
         cached = fundamentals_cache.get(clean_sym) or fundamentals_cache.get(symbol)
-        if cached and (time.time() - cached["timestamp"] < 43200):
+        if cached and (time.time() - cached["timestamp"] < 86400):
             return jsonify(cached["data"])
+
+    with _fund_fetch_lock:
+        # Re-check cache after acquiring lock
+        if not force_refresh:
+            cached2 = fundamentals_cache.get(clean_sym) or fundamentals_cache.get(symbol)
+            if cached2 and (time.time() - cached2["timestamp"] < 86400):
+                return jsonify(cached2["data"])
+        elapsed = time.time() - _last_fund_req_ts
+        if elapsed < 1.2:
+            time.sleep(1.2 - elapsed)
+        _last_fund_req_ts = time.time()
 
     ltp_param = request.args.get("ltp")
     try:
