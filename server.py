@@ -1355,12 +1355,124 @@ def fetch_kite_mf_holdings():
         )
         data = resp.json()
         if resp.status_code == 200 and data.get("status") == "success":
+            # Also try /mf/instruments to enrich last_price if last_price is 0 or missing in /mf/holdings
+            rows = data.get("data") or []
+            needs_nav = any((not r.get("last_price")) for r in rows if isinstance(r, dict))
+            if needs_nav:
+                try:
+                    inst_resp = requests.get(
+                        "https://api.kite.trade/mf/instruments",
+                        headers={"X-Kite-Version": "3", "Authorization": f"token {api_key}:{access_token}"},
+                        timeout=15,
+                    )
+                    if inst_resp.status_code == 200 and inst_resp.text:
+                        nav_by_isin = {}
+                        for line in inst_resp.text.splitlines()[1:]:
+                            cols = line.split(",")
+                            if len(cols) >= 15:
+                                isin_col = cols[0].strip().upper()
+                                lp_col = cols[13].strip()
+                                try:
+                                    lp_val = float(lp_col)
+                                    if isin_col and lp_val > 0:
+                                        nav_by_isin[isin_col] = lp_val
+                                except ValueError:
+                                    pass
+                        for r in rows:
+                            if isinstance(r, dict) and not r.get("last_price"):
+                                sym = str(r.get("tradingsymbol") or "").strip().upper()
+                                if sym in nav_by_isin:
+                                    r["last_price"] = nav_by_isin[sym]
+                except Exception as nav_err:
+                    logger.debug(f"MF NAV enrichment skipped: {nav_err}")
             return jsonify(data)
         logger.warning(f"Kite MF holdings returned {resp.status_code}: {data}")
         return jsonify(data), resp.status_code
     except Exception as e:
         logger.error(f"Error fetching Kite MF holdings: {e}")
         return jsonify({"status": "error", "error": str(e)}), 502
+
+
+
+
+@app.route("/api/mf/constituents", methods=["GET"])
+def fetch_mf_constituents():
+    """Fetches underlying equity holdings and weights (%) for a mutual fund scheme."""
+    scheme_name = (request.args.get("fund") or request.args.get("scheme") or "").strip()
+    isin = (request.args.get("isin") or request.args.get("tradingsymbol") or "").strip()
+    if not scheme_name and not isin:
+        return jsonify({"status": "error", "error": "fund or isin query parameter is required"}), 400
+
+    query_str = quote(f'"{scheme_name or isin}" portfolio holdings stocks weight % mutual fund')
+    rss_url = f"https://news.google.com/rss/search?q={query_str}&hl=en-IN&gl=IN&ceid=IN:en"
+    snippets = []
+    try:
+        resp = requests.get(rss_url, headers=NEWS_FETCH_HEADERS, timeout=10)
+        parsed = feedparser.parse(resp.content)
+        for e in parsed.entries[:5]:
+            t = (e.get("title") or "").strip()
+            if t:
+                snippets.append(t)
+    except Exception:
+        pass
+
+    if not GEMINI_API_KEY:
+        return jsonify({
+            "status": "success",
+            "fund": scheme_name,
+            "isin": isin,
+            "holdings": [],
+            "note": "GEMINI_API_KEY not configured on backend; attach scheme holdings JSON/CSV to compute stock-level weights."
+        })
+
+    prompt = (
+        f"Mutual Fund Scheme: {scheme_name} (ISIN: {isin})
+"
+        f"Recent Search Headlines: {snippets}
+"
+        "Extract ONLY verifiable Indian equity holdings and portfolio weight percentages (%) if explicitly known from reliable disclosures; "
+        "do NOT guess or fabricate weights if unknown. Return JSON matching:
+"
+        '{"holdings": [{"ticker": "SYMBOL", "company": "Name", "weight_pct": 1.25}], "source_note": "short note"}'
+    )
+    try:
+        raw_txt = call_gemini(prompt)
+        parsed_json = json.loads(raw_txt)
+        h_list = parsed_json.get("holdings") if isinstance(parsed_json, dict) else []
+        if not isinstance(h_list, list):
+            h_list = []
+        cleaned_h = []
+        for item in h_list:
+            if not isinstance(item, dict):
+                continue
+            sym = str(item.get("ticker") or item.get("symbol") or "").strip().upper()
+            wt = item.get("weight_pct")
+            try:
+                wt_num = float(wt)
+            except (TypeError, ValueError):
+                wt_num = None
+            if sym and wt_num is not None and wt_num > 0:
+                cleaned_h.append({
+                    "ticker": sym,
+                    "company": str(item.get("company") or sym).strip(),
+                    "weight_pct": round(wt_num, 2)
+                })
+        return jsonify({
+            "status": "success",
+            "fund": scheme_name,
+            "isin": isin,
+            "holdings": cleaned_h,
+            "source_note": parsed_json.get("source_note") if isinstance(parsed_json, dict) else ""
+        })
+    except Exception as e:
+        logger.warning(f"MF constituents lookup failed for {scheme_name}: {e}")
+        return jsonify({
+            "status": "success",
+            "fund": scheme_name,
+            "isin": isin,
+            "holdings": [],
+            "error": str(e)
+        })
 
 
 @app.route("/api/mf/overlap", methods=["POST"])
