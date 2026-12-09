@@ -1412,6 +1412,16 @@ def fetch_kite_mf_holdings():
                                     r["last_price"] = nav_by_isin[sym]
                 except Exception as nav_err:
                     logger.debug(f"MF NAV enrichment skipped: {nav_err}")
+            sample_row = rows[0] if rows and isinstance(rows[0], dict) else {}
+            logger.info(f"[MF_HOLDINGS_DEBUG] profile={base_p} session_key={mf_session_key} count={len(rows)} sample_keys={list(sample_row.keys())} sample_row={sample_row}")
+            if isinstance(data, dict):
+                data["_debug"] = {
+                    "profile": base_p,
+                    "session_key": mf_session_key,
+                    "count": len(rows),
+                    "sample_keys": list(sample_row.keys()),
+                    "sample_row": sample_row
+                }
             return jsonify(data)
         logger.warning(f"Kite MF holdings returned {resp.status_code}: {data}")
         return jsonify(data), resp.status_code
@@ -1461,6 +1471,7 @@ def fetch_mf_constituents():
     )
     try:
         raw_txt = call_gemini(prompt)
+        logger.info(f"[MF_CONSTITUENTS_DEBUG] fund={scheme_name} isin={isin} raw_gemini={raw_txt[:600]}")
         parsed_json = json.loads(raw_txt)
         h_list = parsed_json.get("holdings") if isinstance(parsed_json, dict) else []
         if not isinstance(h_list, list):
@@ -1486,7 +1497,13 @@ def fetch_mf_constituents():
             "fund": scheme_name,
             "isin": isin,
             "holdings": cleaned_h,
-            "source_note": parsed_json.get("source_note") if isinstance(parsed_json, dict) else ""
+            "source_note": parsed_json.get("source_note") if isinstance(parsed_json, dict) else "",
+            "_debug": {
+                "gemini_configured": bool(GEMINI_API_KEY),
+                "snippets_count": len(snippets),
+                "raw_len": len(raw_txt or ""),
+                "raw_preview": (raw_txt or "")[:300]
+            }
         })
     except Exception as e:
         logger.warning(f"MF constituents lookup failed for {scheme_name}: {e}")
@@ -1495,7 +1512,12 @@ def fetch_mf_constituents():
             "fund": scheme_name,
             "isin": isin,
             "holdings": [],
-            "error": str(e)
+            "error": str(e),
+            "_debug": {
+                "gemini_configured": bool(GEMINI_API_KEY),
+                "snippets_count": len(snippets),
+                "exception": str(e)
+            }
         })
 
 
