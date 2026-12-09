@@ -1440,18 +1440,28 @@ def fetch_mf_constituents():
     if not scheme_name and not isin:
         return jsonify({"status": "error", "error": "fund or isin query parameter is required"}), 400
 
-    query_str = quote(f'"{scheme_name or isin}" portfolio holdings stocks weight % mutual fund')
-    rss_url = f"https://news.google.com/rss/search?q={query_str}&hl=en-IN&gl=IN&ceid=IN:en"
+    cleaned_scheme = re.sub(r"\s*-\s*(DIRECT|REGULAR)\s*PLAN.*$|\s*(DIRECT|REGULAR)\s*(PLAN|GROWTH|IDCW).*$", "", scheme_name, flags=re.IGNORECASE).strip()
+    amc_prefix = re.sub(r"\b(SMALL\s*CAP|MID\s*CAP|LARGE\s*CAP|FLEXI\s*CAP|MULTI\s*CAP|LIQUID|FUND).*$", "", cleaned_scheme, flags=re.IGNORECASE).strip()
+    search_terms = [
+        f'"{cleaned_scheme or isin}" portfolio holdings stocks weight',
+        f'{cleaned_scheme or isin} mutual fund top holdings stocks',
+        f'{amc_prefix} mutual fund portfolio holdings stocks' if amc_prefix else f'{isin} mutual fund'
+    ]
     snippets = []
-    try:
-        resp = requests.get(rss_url, headers=NEWS_FETCH_HEADERS, timeout=10)
-        parsed = feedparser.parse(resp.content)
-        for e in parsed.entries[:5]:
-            t = (e.get("title") or "").strip()
-            if t:
-                snippets.append(t)
-    except Exception:
-        pass
+    seen_titles = set()
+    for q_term in search_terms:
+        try:
+            q_enc = quote(q_term)
+            rss_url = f"https://news.google.com/rss/search?q={q_enc}&hl=en-IN&gl=IN&ceid=IN:en"
+            resp = requests.get(rss_url, headers=NEWS_FETCH_HEADERS, timeout=10)
+            parsed = feedparser.parse(resp.content)
+            for e in parsed.entries[:5]:
+                t = (e.get("title") or "").strip()
+                if t and t not in seen_titles:
+                    seen_titles.add(t)
+                    snippets.append(t)
+        except Exception:
+            pass
 
     if not GEMINI_API_KEY:
         return jsonify({
@@ -1465,8 +1475,9 @@ def fetch_mf_constituents():
     prompt = (
         f"Mutual Fund Scheme: {scheme_name} (ISIN: {isin})\n"
         f"Recent Search Headlines: {snippets}\n"
-        "Extract ONLY verifiable Indian equity holdings and portfolio weight percentages (%) if explicitly known from reliable disclosures; "
-        "do NOT guess or fabricate weights if unknown. Return JSON matching: "
+        "List the well-known Indian equity holdings and approximate/disclosed portfolio weight percentages (%) for this mutual fund scheme "
+        "(if it is an equity/hybrid/flexi/small/mid/large-cap fund). If it is a debt/liquid/overnight/gold fund with no equity stock holdings, "
+        "return holdings: [] and explain in source_note. Return JSON matching: "
         '{"holdings": [{"ticker": "SYMBOL", "company": "Name", "weight_pct": 1.25}], "source_note": "short note"}'
     )
     try:
