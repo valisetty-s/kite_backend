@@ -1589,8 +1589,6 @@ def fetch_kite_mf_holdings():
         return jsonify({"status": "error", "error": str(e)}), 502
 
 
-
-
 @app.route("/api/mf/constituents", methods=["GET"])
 def fetch_mf_constituents():
     """Fetches underlying equity holdings and weights (%) for a mutual fund scheme.
@@ -1737,8 +1735,6 @@ def fetch_mf_constituents():
                 "exception": str(e)
             }
         })
-
-
 
 
 _TICKER_ALIASES = {
@@ -2021,8 +2017,6 @@ _STOP_WORDS_RE = re.compile(
     r"\b(LIMITED|LTD|CO|COMPANY|CORP|CORPORATION|INDIA|INDIAN|OF|AND|THE|ENTERPRISES|ENTERPRISE|INDUSTRIES|INDUSTRY|TECHNOLOGIES|TECHNOLOGY|SOLUTIONS|SYSTEMS|SERVICES|HOLDINGS|GROUP|PRIVATE|PVT)\b"
 )
 
-
-
 _MASTER_NAME_TO_TICKER = {
     'AARTIPHARMALABS': 'AARTIPHARM',
     'ACUTAASCHEMICALS': 'ACUTAAS',
@@ -2139,6 +2133,7 @@ _MASTER_NAME_TO_TICKER = {
     'ZYDUSLIFESCIENCES': 'ZYDUSLIFE',
 }
 
+
 def _canonical_mf_symbol(raw_sym):
     sym = _normalize_mf_ticker(raw_sym)
     if not sym:
@@ -2156,8 +2151,6 @@ def _canonical_mf_symbol(raw_sym):
     if compact.startswith("MTAR"):
         return "MTARTECH"
     return _MASTER_NAME_TO_TICKER.get(compact) or compact or sym
-
-
 
 
 def _sync_equity_holdings_master(profile, holdings_rows):
@@ -2226,12 +2219,14 @@ _MASTER_CANON_FIXUPS = {
     "ZOMATO": "ETERNAL",
 }
 
+
 def _normalize_overlap_key(raw_val):
     canon = _canonical_mf_symbol(raw_val)
     if not canon:
         return ""
     compact = re.sub(r"[^A-Z0-9&]+", "", canon.upper())
     return _MASTER_CANON_FIXUPS.get(compact) or _MASTER_CANON_FIXUPS.get(canon.upper()) or canon.upper()
+
 
 def _load_supabase_mf_constituents_map():
     """Loads all stored rows from Supabase `mf_constituents` and `mf_schemes`
@@ -2322,6 +2317,7 @@ def _load_supabase_mf_constituents_map():
             logger.debug(f"Could not hydrate from mf_manual_holdings: {e}")
 
     return schemes_by_isin, schemes_by_name, by_isin, by_name
+
 
 @app.route("/api/mf/overlap", methods=["POST"])
 def calculate_stock_mf_overlap():
@@ -2459,51 +2455,52 @@ def calculate_stock_mf_overlap():
         })
 
     # Reverse index: canonical_symbol -> list of (fund_entry, weight_pct)
-    # This guarantees ALL stocks in `mf_constituents` across ALL funds are evaluated,
-    # even if a stock's direct ticker differs slightly from a constituent row.
+    # Deduplicate master_rows by m_canon (prefer latest updated_at) and avoid double-counting
+    # request `stocks` payloads on top of rows already loaded from `equity_holdings_master`.
     fund_matches_by_stock = {}
-    total_direct_value = 0
-    stock_meta = {}
-
-    alias_to_canon = {}
+    master_by_canon = {}
     for mrow in master_rows:
         m_canon = _normalize_overlap_key(mrow.get("canonical_ticker") or mrow.get("ticker") or mrow.get("company_name"))
         if not m_canon:
             continue
+        prev = master_by_canon.get(m_canon)
+        if prev is None or str(mrow.get("updated_at") or "") >= str(prev.get("updated_at") or ""):
+            master_by_canon[m_canon] = mrow
+
+    alias_to_canon = {}
+    stock_meta = {}
+    for m_canon, mrow in master_by_canon.items():
         m_val = float(mrow.get("current_val") or 0)
         m_qty = int(float(mrow.get("qty") or 0))
-        if m_canon not in stock_meta:
-            total_direct_value += m_val
-            stock_meta[m_canon] = {
-                "ticker": m_canon,
-                "company": mrow.get("company_name") or m_canon,
-                "direct_qty": m_qty,
-                "direct_value": round(m_val, 2),
-            }
+        stock_meta[m_canon] = {
+            "ticker": m_canon,
+            "company": mrow.get("company_name") or m_canon,
+            "direct_qty": m_qty,
+            "direct_value": round(m_val, 2),
+        }
         for al in ([mrow.get("ticker"), mrow.get("canonical_ticker"), mrow.get("company_name")] + (mrow.get("aliases") or [])):
             a_canon = _normalize_overlap_key(al)
             if a_canon:
                 alias_to_canon[a_canon] = m_canon
 
+    # Only seed from request `stocks` if DB master had no row for that symbol
     for stock in stocks:
         sym = (stock.get("ticker") or "").strip().upper()
         clean_sym = _normalize_overlap_key(sym)
         if not clean_sym:
             continue
         clean_sym = alias_to_canon.get(clean_sym, clean_sym)
-        direct_val = float(stock.get("currentVal") or stock.get("invested") or 0)
-        direct_qty = int(stock.get("qty") or 0)
         if clean_sym not in stock_meta:
-            total_direct_value += direct_val
+            direct_val = float(stock.get("currentVal") or stock.get("invested") or 0)
+            direct_qty = int(stock.get("qty") or 0)
             stock_meta[clean_sym] = {
                 "ticker": clean_sym,
                 "company": stock.get("company") or clean_sym,
                 "direct_qty": direct_qty,
                 "direct_value": round(direct_val, 2),
             }
-        else:
-            stock_meta[clean_sym]["direct_qty"] = direct_qty
-            stock_meta[clean_sym]["direct_value"] = round(stock_meta[clean_sym]["direct_value"] + direct_val, 2)
+
+    total_direct_value = sum(v["direct_value"] for v in stock_meta.values())
 
     for mf in effective_funds:
         fund_name = (mf.get("fund") or mf.get("name") or mf.get("tradingsymbol") or "").strip()
@@ -2642,8 +2639,6 @@ def get_supabase_analytics():
     })
 
 
-
-
 def _parse_alloc_pct(val):
     if val is None:
         return None
@@ -2677,7 +2672,7 @@ _COMPANY_TO_TICKER = {
     "APOLLO HOSPITALS ENTERPRISE LIMITED": "APOLLOHOSP",
     "ULTRATECH CEMENT LIMITED": "ULTRACEMCO",
     "BHARAT PETROLEUM CORPORATION LIMITED": "BPCL",
-    "KIRLOSKAR OIL ENGINES LIMITED": "KIRLOSKARENG",
+    "KIRLOSKAR OIL ENGINES LIMITED": "KIRLOSENG",
     "SIEMENS LIMITED": "SIEMENS",
     "INOX INDIA LIMITED": "INOXINDIA",
     "ASIAN PAINTS LIMITED": "ASIANPAINT",
@@ -2687,7 +2682,7 @@ _COMPANY_TO_TICKER = {
     "SIEMENS ENERGY INDIA LIMITED": "SIEMENSENERGY",
     "MULTI COMMODITY EXCHANGE OF INDIA LIMITED": "MCX",
     "SOLAR INDUSTRIES INDIA LIMITED": "SOLARINDS",
-    "JINDAL STEEL LIMITED": "JSTL",
+    "JINDAL STEEL LIMITED": "JSL",
     "CARBORUNDUM UNIVERSAL LIMITED": "CARBORUNIV",
     "VOLTAS LIMITED": "VOLTAS",
     "SCHAEFFLER INDIA LIMITED": "SCHAEFFLER",
@@ -2719,7 +2714,7 @@ _COMPANY_TO_TICKER = {
     "AHLUWALIA CONTRACTS (INDIA) LIMITED": "AHLUCONT",
     "VOLTAMP TRANSFORMERS LIMITED": "VOLTAMP",
     "BANSAL WIRE INDUSTRIES LIMITED": "BANSALWIRE",
-    "AMBUJA CEMENTS LIMITED": "AMBUJAEMB",
+    "AMBUJA CEMENTS LIMITED": "AMBUJACEM",
     "IFGL REFRACTORIES LIMITED": "IFGLREFRAC",
     "KEC INTERNATIONAL LIMITED": "KEC",
     "TRIVENI ENGINEERING & INDUSTRIES LIMITED": "TRIVENI",
