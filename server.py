@@ -1740,6 +1740,149 @@ def fetch_mf_constituents():
 
 
 
+
+_TICKER_ALIASES = {
+    "MTAR": "MTARTECH",
+    "MTARTECH": "MTARTECH",
+    "MTAR TECHNOLOGIES": "MTARTECH",
+    "MTAR TECH": "MTARTECH",
+    "HINDUSTAN AERONAUTICS": "HAL",
+    "BHARAT ELECTRONICS": "BEL",
+    "LARSEN TOUBRO": "LT",
+    "LARSEN AND TOUBRO": "LT",
+    "LT": "LT",
+    "RELIANCE INDUSTRIES": "RELIANCE",
+    "COAL INDIA": "COALINDIA",
+    "POWER GRID": "POWERGRID",
+    "POWER GRID CORPORATION": "POWERGRID",
+    "SOLAR INDUSTRIES": "SOLARINDS",
+    "INOX INDIA": "INOXINDIA",
+    "MULTI COMMODITY EXCHANGE": "MCX",
+    "NIPPON LIFE INDIA": "NAM-INDIA",
+    "NIPPON INDIA AMC": "NAM-INDIA",
+    "PB FINTECH": "POLICYBZR",
+    "MAX FINANCIAL": "MFSL",
+    "MAX HEALTHCARE": "MAXHEALTH",
+    "CG POWER": "CGPOWER",
+    "R R KABEL": "RRKABEL",
+    "RR KABEL": "RRKABEL",
+    "SHREE CEMENT": "SHREECEM",
+    "TRENT": "TRENT",
+    "PERSISTENT": "PERSISTENT",
+    "COFORGE": "COFORGE",
+    "KPIT TECHNOLOGIES": "KPITTECH",
+    "TATA ELXSI": "TATAELXSI",
+    "DIXON TECHNOLOGIES": "DIXON",
+    "KAYNES TECHNOLOGY": "KAYNES",
+    "SYRMA SGS": "SYRMA",
+    "ASTRAL": "ASTRAL",
+    "SUPREME INDUSTRIES": "SUPREMEIND",
+    "APL APOLLO": "APLAPOLLO",
+    "JINDAL STAINLESS": "JSL",
+    "VOLTAS": "VOLTAS",
+    "BLUE STAR": "BLUESTARCO",
+    "CAMS": "CAMS",
+    "KFIN TECHNOLOGIES": "KFINTECH",
+    "BSE": "BSE",
+    "CDSL": "CDSL",
+    "DEEPAK NITRITE": "DEEPAKNTR",
+    "SRF": "SRF",
+    "NAVIN FLUORINE": "NAVINFLUOR",
+    "PI INDUSTRIES": "PIIND",
+    "UPL": "UPL",
+    "SUN PHARMA": "SUNPHARMA",
+    "CIPLA": "CIPLA",
+    "DIVIS LABS": "DIVISLAB",
+    "DR REDDYS": "DRREDDY",
+    "TORRENT PHARMA": "TORNTPHARM",
+    "MANKIND PHARMA": "MANKIND",
+    "LUPIN": "LUPIN",
+    "AUROBINDO PHARMA": "AUROPHARMA",
+    "ZYDUS LIFESCIENCES": "ZYDUSLIFE",
+    "LAURUS LABS": "LAURUSLABS",
+    "GRANULES INDIA": "GRANULES",
+    "JB CHEMICALS": "JBCHEPHARM",
+    "AJANTA PHARMA": "AJANTPHARM",
+    "EICHER MOTORS": "EICHERMOT",
+    "MAHINDRA MAHINDRA": "M&M",
+    "MARUTI SUZUKI": "MARUTI",
+    "TVS MOTOR": "TVSMOTOR",
+    "BAJAJ AUTO": "BAJAJ-AUTO",
+    "HERO MOTOCORP": "HEROMOTOCO",
+    "ASHOK LEYLAND": "ASHOKLEY",
+    "UNO MINDA": "UNOMINDA",
+    "SONA BLW": "SONACOMS",
+    "BHARAT FORGE": "BHARATFORG",
+    "BALKRISHNA INDUSTRIES": "BALKRISIND",
+    "APOLLO TYRES": "APOLLOTYRE",
+    "MRF": "MRF",
+    "HDFC BANK": "HDFCBANK",
+    "ICICI BANK": "ICICIBANK",
+    "AXIS BANK": "AXISBANK",
+    "KOTAK MAHINDRA BANK": "KOTAKBANK",
+    "STATE BANK OF INDIA": "SBIN",
+    "INDUSIND BANK": "INDUSINDBK",
+    "BAJAJ FINANCE": "BAJFINANCE",
+    "BAJAJ FINSERV": "BAJAJFINSV",
+    "CHOLAMANDALAM": "CHOLAFIN",
+    "SHRIRAM FINANCE": "SHRIRAMFIN",
+    "REC": "RECLTD",
+    "PFC": "PFC",
+    "IRFC": "IRFC",
+    "HDFC AMC": "HDFCAMC",
+    "UTI AMC": "UTIAMC",
+    "SBI LIFE": "SBILIFE",
+    "HDFC LIFE": "HDFCLIFE",
+    "ICICI PRUDENTIAL": "ICICIPRULI",
+    "INFO EDGE": "NAUKRI",
+    "ZOMATO": "ETERNAL",
+    "ETERNAL": "ETERNAL",
+    "SWIGGY": "SWIGGY",
+    "NYKAA": "NYKAA",
+    "INTERGLOBE AVIATION": "INDIGO",
+    "TITAN": "TITAN",
+    "HAVELLS": "HAVELLS",
+    "ABB INDIA": "ABB",
+    "SIEMENS": "SIEMENS",
+    "CUMMINS INDIA": "CUMMINSIND",
+    "THERMAX": "THERMAX",
+    "KEI INDUSTRIES": "KEI",
+    "POLYCAB": "POLYCAB",
+    "FINOLEX CABLES": "FINCABLES",
+    "MAHINDRA LIFESPACE": "MAHLIFE",
+    "PRESTIGE ESTATES": "PRESTIGE",
+    "GODREJ PROPERTIES": "GODREJPROP",
+    "DLF": "DLF",
+    "OBEROI REALTY": "OBEROIRLTY",
+    "PHOENIX MILLS": "PHOENIXLTD",
+    "BRIGADE ENTERPRISES": "BRIGADE",
+}
+
+_STOP_WORDS_RE = re.compile(
+    r"\b(LIMITED|LTD|CO|COMPANY|CORP|CORPORATION|INDIA|INDIAN|OF|AND|THE|ENTERPRISES|ENTERPRISE|INDUSTRIES|INDUSTRY|TECHNOLOGIES|TECHNOLOGY|SOLUTIONS|SYSTEMS|SERVICES|HOLDINGS|GROUP|PRIVATE|PVT)\b"
+)
+
+
+def _canonical_mf_symbol(raw_sym):
+    sym = _normalize_mf_ticker(raw_sym)
+    if not sym:
+        return ""
+    if sym in _TICKER_ALIASES:
+        return _TICKER_ALIASES[sym]
+    stripped = _STOP_WORDS_RE.sub(" ", sym)
+    stripped = re.sub(r"[^A-Z0-9&\-]+", " ", stripped).strip()
+    stripped = re.sub(r"\s+", " ", stripped)
+    if stripped in _TICKER_ALIASES:
+        return _TICKER_ALIASES[stripped]
+    compact = re.sub(r"[^A-Z0-9]+", "", stripped)
+    if compact in _TICKER_ALIASES:
+        return _TICKER_ALIASES[compact]
+    if compact.startswith("MTAR"):
+        return "MTARTECH"
+    return compact or sym
+
+
+
 def _load_supabase_mf_constituents_map():
     """Loads all stored rows from Supabase `mf_constituents` and `mf_schemes`
     so `/api/mf/overlap` can compute overlap even when Kite MF holdings are empty
@@ -1777,7 +1920,7 @@ def _load_supabase_mf_constituents_map():
 
     try:
         r_c = requests.get(
-            f"{supabase_service.SUPABASE_URL}/rest/v1/mf_constituents?limit=5000",
+            f"{supabase_service.SUPABASE_URL}/rest/v1/mf_constituents?select=*&limit=10000",
             headers=headers,
             timeout=15,
         )
@@ -1785,7 +1928,7 @@ def _load_supabase_mf_constituents_map():
             for row in r_c.json():
                 isin_k = str(row.get("isin") or "").strip().upper()
                 name_k = str(row.get("scheme_name") or "").strip().lower()
-                sym = _normalize_mf_ticker(row.get("ticker"))
+                sym = _canonical_mf_symbol(row.get("ticker") or row.get("company"))
                 try:
                     wt = float(row.get("weight_pct") or 0)
                 except (TypeError, ValueError):
@@ -1826,9 +1969,11 @@ def calculate_stock_mf_overlap():
 
         merged_const = {}
         if isin_key and isin_key in db_by_isin:
-            merged_const.update(db_by_isin[isin_key])
+            for k_c, v_c in db_by_isin[isin_key].items():
+                merged_const[_canonical_mf_symbol(k_c)] = v_c
         if name_key and name_key in db_by_name:
-            merged_const.update(db_by_name[name_key])
+            for k_c, v_c in db_by_name[name_key].items():
+                merged_const[_canonical_mf_symbol(k_c)] = v_c
 
         scheme_holdings = mf.get("holdings") or mf.get("constituents") or []
         if isinstance(scheme_holdings, list):
@@ -1872,7 +2017,7 @@ def calculate_stock_mf_overlap():
 
     for stock in stocks:
         sym = (stock.get("ticker") or "").strip().upper()
-        clean_sym = _normalize_mf_ticker(sym)
+        clean_sym = _canonical_mf_symbol(sym)
         if not clean_sym:
             continue
         direct_val = float(stock.get("currentVal") or stock.get("invested") or 0)
@@ -1884,6 +2029,10 @@ def calculate_stock_mf_overlap():
             fund_name = (mf.get("fund") or mf.get("name") or mf.get("tradingsymbol") or "").strip()
             const_map = mf.get("_constituents_map") or {}
             matched_wt = const_map.get(clean_sym)
+            if matched_wt is None and stock.get("company"):
+                comp_canon = _canonical_mf_symbol(stock.get("company"))
+                if comp_canon:
+                    matched_wt = const_map.get(comp_canon)
 
             if matched_wt is None and KNOWN_MF_CONSTITUENTS:
                 matched_key = next((k for k in KNOWN_MF_CONSTITUENTS if k.lower() in fund_name.lower()), None)
@@ -2017,6 +2166,9 @@ def _parse_alloc_pct(val):
 
 
 _COMPANY_TO_TICKER = {
+    "MTAR TECHNOLOGIES LIMITED": "MTARTECH",
+    "MTAR TECHNOLOGIES LTD": "MTARTECH",
+    "MTAR TECH": "MTARTECH",
     "RELIANCE INDUSTRIES LIMITED": "RELIANCE",
     "NTPC LIMITED": "NTPC",
     "LARSEN & TOUBRO LIMITED": "LT",
