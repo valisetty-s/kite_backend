@@ -2036,9 +2036,14 @@ def calculate_stock_mf_overlap():
     automatically hydrating constituents & manual schemes from Supabase `mf_constituents`.
     """
     body = request.get_json(silent=True) or {}
+    profile = _normalize_profile(body.get("profile") or request.args.get("profile") or "self")
     stocks = body.get("stocks", [])
     mf_holdings = body.get("mf_holdings") or []
     scheme_val_map = body.get("mf_values") or {}
+
+    if stocks:
+        _sync_equity_holdings_master(profile, stocks)
+    master_rows = _load_equity_holdings_master(profile)
 
     schemes_by_isin, schemes_by_name, db_by_isin, db_by_name = _load_supabase_mf_constituents_map()
 
