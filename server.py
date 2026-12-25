@@ -2216,6 +2216,23 @@ def _load_equity_holdings_master(profile):
         logger.debug(f"Could not load equity_holdings_master: {e}")
     return []
 
+
+_MASTER_CANON_FIXUPS = {
+    "NAM": "NAM-INDIA",
+    "NAMINDIA": "NAM-INDIA",
+    "GVTD": "GVT&D",
+    "GEVERNOVATDINDIA": "GVT&D",
+    "GEVERNOVATD": "GVT&D",
+    "ZOMATO": "ETERNAL",
+}
+
+def _normalize_overlap_key(raw_val):
+    canon = _canonical_mf_symbol(raw_val)
+    if not canon:
+        return ""
+    compact = re.sub(r"[^A-Z0-9&]+", "", canon.upper())
+    return _MASTER_CANON_FIXUPS.get(compact) or _MASTER_CANON_FIXUPS.get(canon.upper()) or canon.upper()
+
 def _load_supabase_mf_constituents_map():
     """Loads all stored rows from Supabase `mf_constituents` and `mf_schemes`
     so `/api/mf/overlap` can compute overlap even when Kite MF holdings are empty
@@ -2432,7 +2449,7 @@ def calculate_stock_mf_overlap():
 
     alias_to_canon = {}
     for mrow in master_rows:
-        m_canon = _canonical_mf_symbol(mrow.get("canonical_ticker") or mrow.get("ticker") or mrow.get("company_name"))
+        m_canon = _normalize_overlap_key(mrow.get("canonical_ticker") or mrow.get("ticker") or mrow.get("company_name"))
         if not m_canon:
             continue
         m_val = float(mrow.get("current_val") or 0)
@@ -2446,13 +2463,13 @@ def calculate_stock_mf_overlap():
                 "direct_value": round(m_val, 2),
             }
         for al in ([mrow.get("ticker"), mrow.get("canonical_ticker"), mrow.get("company_name")] + (mrow.get("aliases") or [])):
-            a_canon = _canonical_mf_symbol(al)
+            a_canon = _normalize_overlap_key(al)
             if a_canon:
                 alias_to_canon[a_canon] = m_canon
 
     for stock in stocks:
         sym = (stock.get("ticker") or "").strip().upper()
-        clean_sym = _canonical_mf_symbol(sym)
+        clean_sym = _normalize_overlap_key(sym)
         if not clean_sym:
             continue
         clean_sym = alias_to_canon.get(clean_sym, clean_sym)
@@ -2476,7 +2493,7 @@ def calculate_stock_mf_overlap():
         mf_total_val = float(mf.get("_resolved_value") or 0)
 
         for sym_key, wt_val in const_map.items():
-            raw_canon = _canonical_mf_symbol(sym_key)
+            raw_canon = _normalize_overlap_key(sym_key)
             canon_key = alias_to_canon.get(raw_canon, raw_canon)
             if not canon_key or canon_key not in stock_meta:
                 continue
