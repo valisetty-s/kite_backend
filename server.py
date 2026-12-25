@@ -53,6 +53,9 @@ CORS(
 KITE_API_KEY = os.environ.get("KITE_API_KEY", "").strip()
 KITE_API_SECRET = os.environ.get("KITE_API_SECRET", "").strip()
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+MFFORECAST_RAPIDAPI_KEY = os.environ.get("MFFORECAST_RAPIDAPI_KEY", "").strip()
+MFFORECAST_RAPIDAPI_HOST = os.environ.get("MFFORECAST_RAPIDAPI_HOST", "mf-forecast.p.rapidapi.com").strip()
+MFFORECAST_RAPIDAPI_URL = os.environ.get("MFFORECAST_RAPIDAPI_URL", "").strip()
 
 KITE_SESSION_TOKEN_URL = "https://api.kite.trade/session/token"
 KITE_HOLDINGS_URL = "https://api.kite.trade/portfolio/holdings"
@@ -114,6 +117,162 @@ UNK_SOURCES = [
 
 global_cues_cache = {"timestamp": 0, "data": None}
 fundamentals_cache = {}  # { symbol: {"timestamp": float, "data": dict} }
+mf_constituents_cache = {}  # { cache_key: {"timestamp": float, "data": dict} }
+
+MF_CONSTITUENTS_TTL_SECONDS = 30 * 24 * 3600  # 30 days (SEBI monthly disclosure cadence)
+
+
+def _normalize_mf_ticker(raw_sym):
+    sym = str(raw_sym or "").strip().upper()
+    sym = re.sub(r"-(BE|SM|IL|BL|N1|N2|EQ|BO|T|X|Z)$", "", sym)
+    sym = re.sub(r"\.(NS|BO)$", "", sym)
+    return sym.strip()
+
+
+def _get_supabase_mf_constituents(isin, scheme_name):
+    """Reads cached monthly MF constituents from Supabase `mf_constituents` if present & fresh."""
+    if not supabase_service.is_configured():
+        return None
+    headers = {
+        "apikey": supabase_service.SUPABASE_KEY,
+        "Authorization": f"Bearer {supabase_service.SUPABASE_KEY}",
+    }
+    filters = []
+    if isin:
+        filters.append(f"isin=eq.{quote(isin.strip().upper())}")
+    if scheme_name:
+        filters.append(f"scheme_name=eq.{quote(scheme_name.strip())}")
+    for flt in filters:
+        try:
+            url = f"{supabase_service.SUPABASE_URL}/rest/v1/mf_constituents?{flt}&order=weight_pct.desc&limit=250"
+            resp = requests.get(url, headers=headers, timeout=10)
+            if resp.status_code == 200:
+                rows = resp.json()
+                if isinstance(rows, list) and len(rows) > 0:
+                    updated_at = rows[0].get("updated_at") or ""
+                    try:
+                        dt = datetime.fromisoformat(str(updated_at).replace("Z", "+00:00"))
+                        if dt.tzinfo is None:
+                            dt = dt.replace(tzinfo=timezone.utc)
+                        age_sec = (datetime.now(timezone.utc) - dt).total_seconds()
+                        if age_sec > MF_CONSTITUENTS_TTL_SECONDS:
+                            continue
+                    except Exception:
+                        pass
+                    holdings = [
+                        {
+                            "ticker": _normalize_mf_ticker(r.get("ticker")),
+                            "company": (r.get("company") or r.get("ticker") or "").strip(),
+                            "weight_pct": round(float(r.get("weight_pct") or 0), 2),
+                        }
+                        for r in rows
+                        if _normalize_mf_ticker(r.get("ticker")) and float(r.get("weight_pct") or 0) > 0
+                    ]
+                    if holdings:
+                        return {
+                            "holdings": holdings,
+                            "source_note": f"Cached Supabase SEBI disclosure ({rows[0].get('disclosure_period') or 'monthly'})",
+                        }
+        except Exception as e:
+            logger.debug(f"Supabase mf_constituents lookup skipped: {e}")
+    return None
+
+
+def _upsert_supabase_mf_constituents(isin, scheme_name, holdings, source_note=""):
+    """Persists MF stock constituents in Supabase `mf_constituents` for 30-day reuse."""
+    if not supabase_service.is_configured() or not holdings:
+        return
+    headers = supabase_service._get_headers()
+    now_iso = supabase_service._now_ist_iso()
+    period_tag = datetime.now(supabase_service.IST_TZ).strftime("%Y-%m")
+    key_isin = (isin or scheme_name or "UNKNOWN").strip().upper()
+    payload = []
+    seen = set()
+    for h in holdings:
+        t = _normalize_mf_ticker(h.get("ticker"))
+        if not t or t in seen:
+            continue
+        seen.add(t)
+        payload.append({
+            "isin": key_isin,
+            "scheme_name": (scheme_name or key_isin).strip(),
+            "ticker": t,
+            "company": (h.get("company") or t).strip(),
+            "weight_pct": round(float(h.get("weight_pct") or 0), 2),
+            "disclosure_period": period_tag,
+            "source_note": (source_note or "mf-forecast")[:160],
+            "updated_at": now_iso,
+        })
+    if not payload:
+        return
+    try:
+        url = f"{supabase_service.SUPABASE_URL}/rest/v1/mf_constituents?on_conflict=isin,ticker"
+        resp = requests.post(url, headers=headers, json=payload, timeout=15)
+        if resp.status_code not in (200, 201, 204):
+            logger.debug(f"Supabase mf_constituents upsert returned {resp.status_code}: {resp.text[:160]}")
+    except Exception as e:
+        logger.debug(f"Supabase mf_constituents upsert skipped: {e}")
+
+
+def _fetch_mfforecast_constituents(scheme_name, isin):
+    """Calls RapidAPI MF Forecast (if configured) to get underlying stock holdings."""
+    if not MFFORECAST_RAPIDAPI_KEY:
+        return None
+    headers = {
+        "X-RapidAPI-Key": MFFORECAST_RAPIDAPI_KEY,
+        "X-RapidAPI-Host": MFFORECAST_RAPIDAPI_HOST,
+        "Accept": "application/json",
+    }
+    candidate_urls = []
+    if MFFORECAST_RAPIDAPI_URL:
+        candidate_urls.append((MFFORECAST_RAPIDAPI_URL, {"isin": isin, "scheme": scheme_name}))
+    else:
+        base = f"https://{MFFORECAST_RAPIDAPI_HOST}"
+        if isin:
+            candidate_urls.append((f"{base}/holdings", {"isin": isin}))
+            candidate_urls.append((f"{base}/fund/holdings", {"isin": isin}))
+        if scheme_name:
+            candidate_urls.append((f"{base}/holdings", {"query": scheme_name}))
+            candidate_urls.append((f"{base}/search", {"q": scheme_name}))
+
+    for url, params in candidate_urls:
+        clean_params = {k: v for k, v in params.items() if v}
+        try:
+            resp = requests.get(url, headers=headers, params=clean_params, timeout=12)
+            if resp.status_code != 200:
+                continue
+            data = resp.json()
+            raw_items = (
+                (data.get("holdings") if isinstance(data, dict) else None)
+                or (data.get("portfolio") if isinstance(data, dict) else None)
+                or (data.get("data", {}).get("holdings") if isinstance(data, dict) and isinstance(data.get("data"), dict) else None)
+                or (data.get("data") if isinstance(data, dict) and isinstance(data.get("data"), list) else None)
+                or (data if isinstance(data, list) else [])
+            )
+            parsed = []
+            for it in raw_items:
+                if not isinstance(it, dict):
+                    continue
+                sym = _normalize_mf_ticker(it.get("ticker") or it.get("symbol") or it.get("nse_symbol") or it.get("stock_symbol"))
+                wt = it.get("weight_pct") or it.get("weight") or it.get("allocation_pct") or it.get("percentage")
+                try:
+                    wt_num = float(wt)
+                except (TypeError, ValueError):
+                    wt_num = None
+                if sym and wt_num is not None and wt_num > 0:
+                    parsed.append({
+                        "ticker": sym,
+                        "company": str(it.get("company") or it.get("stock_name") or it.get("name") or sym).strip(),
+                        "weight_pct": round(wt_num, 2),
+                    })
+            if parsed:
+                return {
+                    "holdings": parsed,
+                    "source_note": f"MF Forecast API ({MFFORECAST_RAPIDAPI_HOST})",
+                }
+        except Exception as e:
+            logger.debug(f"MF Forecast attempt failed for {url}: {e}")
+    return None
 
 
 def call_gemini(prompt):
@@ -1434,12 +1593,50 @@ def fetch_kite_mf_holdings():
 
 @app.route("/api/mf/constituents", methods=["GET"])
 def fetch_mf_constituents():
-    """Fetches underlying equity holdings and weights (%) for a mutual fund scheme."""
+    """Fetches underlying equity holdings and weights (%) for a mutual fund scheme.
+    Resolution order: in-memory cache -> Supabase `mf_constituents` (30d) -> MF Forecast RapidAPI -> Gemini fallback.
+    """
     scheme_name = (request.args.get("fund") or request.args.get("scheme") or "").strip()
     isin = (request.args.get("isin") or request.args.get("tradingsymbol") or "").strip()
+    force_refresh = (request.args.get("force") or "").strip().lower() in ("1", "true", "yes")
     if not scheme_name and not isin:
         return jsonify({"status": "error", "error": "fund or isin query parameter is required"}), 400
 
+    cache_key = f"{isin.upper()}|{scheme_name.upper()}"
+    if not force_refresh:
+        mem = mf_constituents_cache.get(cache_key)
+        if mem and (time.time() - mem["timestamp"] < MF_CONSTITUENTS_TTL_SECONDS):
+            return jsonify(mem["data"])
+
+        sb_hit = _get_supabase_mf_constituents(isin, scheme_name)
+        if sb_hit:
+            payload = {
+                "status": "success",
+                "fund": scheme_name,
+                "isin": isin,
+                "source": "supabase_cache",
+                "holdings": sb_hit["holdings"],
+                "source_note": sb_hit["source_note"],
+            }
+            mf_constituents_cache[cache_key] = {"timestamp": time.time(), "data": payload}
+            return jsonify(payload)
+
+    # Tier 1 external API: MF Forecast (RapidAPI)
+    mf_api_hit = _fetch_mfforecast_constituents(scheme_name, isin)
+    if mf_api_hit and mf_api_hit.get("holdings"):
+        _upsert_supabase_mf_constituents(isin, scheme_name, mf_api_hit["holdings"], mf_api_hit["source_note"])
+        payload = {
+            "status": "success",
+            "fund": scheme_name,
+            "isin": isin,
+            "source": "mfforecast_api",
+            "holdings": mf_api_hit["holdings"],
+            "source_note": mf_api_hit["source_note"],
+        }
+        mf_constituents_cache[cache_key] = {"timestamp": time.time(), "data": payload}
+        return jsonify(payload)
+
+    # Tier 2 fallback: Google News RSS + Gemini synthesis
     cleaned_scheme = re.sub(r"\s*-\s*(DIRECT|REGULAR)\s*PLAN.*$|\s*(DIRECT|REGULAR)\s*(PLAN|GROWTH|IDCW).*$", "", scheme_name, flags=re.IGNORECASE).strip()
     amc_prefix = re.sub(r"\b(SMALL\s*CAP|MID\s*CAP|LARGE\s*CAP|FLEXI\s*CAP|MULTI\s*CAP|LIQUID|FUND).*$", "", cleaned_scheme, flags=re.IGNORECASE).strip()
     search_terms = [
@@ -1469,7 +1666,8 @@ def fetch_mf_constituents():
             "fund": scheme_name,
             "isin": isin,
             "holdings": [],
-            "note": "GEMINI_API_KEY not configured on backend; set GEMINI_API_KEY or attach scheme holdings to view stock weights."
+            "source": "none",
+            "note": "Set MFFORECAST_RAPIDAPI_KEY (or GEMINI_API_KEY) on backend, or seed Supabase mf_constituents from SEBI disclosures."
         })
 
     prompt = (
@@ -1491,7 +1689,7 @@ def fetch_mf_constituents():
         for item in h_list:
             if not isinstance(item, dict):
                 continue
-            sym = str(item.get("ticker") or item.get("symbol") or "").strip().upper()
+            sym = _normalize_mf_ticker(item.get("ticker") or item.get("symbol") or "")
             wt = item.get("weight_pct")
             try:
                 wt_num = float(wt)
@@ -1503,19 +1701,27 @@ def fetch_mf_constituents():
                     "company": str(item.get("company") or sym).strip(),
                     "weight_pct": round(wt_num, 2)
                 })
-        return jsonify({
+        source_note = parsed_json.get("source_note") if isinstance(parsed_json, dict) else "Gemini fallback"
+        if cleaned_h:
+            _upsert_supabase_mf_constituents(isin, scheme_name, cleaned_h, source_note or "gemini_fallback")
+        payload = {
             "status": "success",
             "fund": scheme_name,
             "isin": isin,
+            "source": "gemini_fallback",
             "holdings": cleaned_h,
-            "source_note": parsed_json.get("source_note") if isinstance(parsed_json, dict) else "",
+            "source_note": source_note,
             "_debug": {
+                "mfforecast_configured": bool(MFFORECAST_RAPIDAPI_KEY),
                 "gemini_configured": bool(GEMINI_API_KEY),
                 "snippets_count": len(snippets),
                 "raw_len": len(raw_txt or ""),
                 "raw_preview": (raw_txt or "")[:300]
             }
-        })
+        }
+        if cleaned_h:
+            mf_constituents_cache[cache_key] = {"timestamp": time.time(), "data": payload}
+        return jsonify(payload)
     except Exception as e:
         logger.warning(f"MF constituents lookup failed for {scheme_name}: {e}")
         return jsonify({
@@ -1525,6 +1731,7 @@ def fetch_mf_constituents():
             "holdings": [],
             "error": str(e),
             "_debug": {
+                "mfforecast_configured": bool(MFFORECAST_RAPIDAPI_KEY),
                 "gemini_configured": bool(GEMINI_API_KEY),
                 "snippets_count": len(snippets),
                 "exception": str(e)
