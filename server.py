@@ -1883,6 +1883,63 @@ def _canonical_mf_symbol(raw_sym):
 
 
 
+
+def _sync_equity_holdings_master(profile, holdings_rows):
+    """Upserts canonical ticker-to-name holdings into Supabase `equity_holdings_master`."""
+    if not supabase_service.is_configured() or not holdings_rows:
+        return {"status": "skipped", "count": 0}
+    prof = _normalize_profile(profile)
+    now_iso = supabase_service._now_ist_iso()
+    payload = []
+    seen = set()
+    for h in holdings_rows:
+        if not isinstance(h, dict):
+            continue
+        raw_t = str(h.get("ticker") or "").strip().upper()
+        canon_t = _canonical_mf_symbol(raw_t or h.get("company") or h.get("company_name") or "")
+        key = raw_t or canon_t
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        comp = str(h.get("company") or h.get("company_name") or canon_t or raw_t).strip()
+        aliases = sorted({x for x in (raw_t, canon_t, re.sub(r"[^A-Z0-9]+", "", comp.upper())) if x})
+        payload.append({
+            "profile": prof,
+            "ticker": key,
+            "canonical_ticker": canon_t or key,
+            "company_name": comp,
+            "aliases": aliases,
+            "qty": float(h.get("qty") or h.get("quantity") or 0),
+            "avg_price": float(h.get("avgPrice") or h.get("avg_price") or h.get("average_price") or 0),
+            "current_val": float(h.get("currentVal") or h.get("current_val") or h.get("invested") or 0),
+            "updated_at": now_iso,
+        })
+    if not payload:
+        return {"status": "skipped", "count": 0}
+    return _upsert_supabase_rows("equity_holdings_master", "profile,ticker", payload)
+
+
+def _load_equity_holdings_master(profile):
+    """Loads persisted rows from Supabase `equity_holdings_master` for a profile."""
+    if not supabase_service.is_configured():
+        return []
+    prof = _normalize_profile(profile)
+    headers = {
+        "apikey": supabase_service.SUPABASE_KEY,
+        "Authorization": f"Bearer {supabase_service.SUPABASE_KEY}",
+    }
+    try:
+        r = requests.get(
+            f"{supabase_service.SUPABASE_URL}/rest/v1/equity_holdings_master?profile=eq.{quote(prof)}&limit=2000",
+            headers=headers,
+            timeout=12,
+        )
+        if r.status_code == 200 and isinstance(r.json(), list):
+            return r.json()
+    except Exception as e:
+        logger.debug(f"Could not load equity_holdings_master: {e}")
+    return []
+
 def _load_supabase_mf_constituents_map():
     """Loads all stored rows from Supabase `mf_constituents` and `mf_schemes`
     so `/api/mf/overlap` can compute overlap even when Kite MF holdings are empty
@@ -1918,6 +1975,7 @@ def _load_supabase_mf_constituents_map():
     except Exception as e:
         logger.debug(f"Could not pre-load mf_schemes: {e}")
 
+    loaded_constituents_count = 0
     try:
         r_c = requests.get(
             f"{supabase_service.SUPABASE_URL}/rest/v1/mf_constituents?select=*&limit=10000",
@@ -1935,12 +1993,40 @@ def _load_supabase_mf_constituents_map():
                     wt = 0.0
                 if not sym or wt <= 0:
                     continue
+                loaded_constituents_count += 1
                 if isin_k:
                     by_isin.setdefault(isin_k, {})[sym] = wt
                 if name_k:
                     by_name.setdefault(name_k, {})[sym] = wt
     except Exception as e:
         logger.debug(f"Could not pre-load mf_constituents: {e}")
+
+    # Fallback: if mf_constituents is empty or unreadable, hydrate from mf_manual_holdings
+    if loaded_constituents_count == 0:
+        try:
+            r_mh = requests.get(
+                f"{supabase_service.SUPABASE_URL}/rest/v1/mf_manual_holdings?select=*&limit=10000",
+                headers=headers,
+                timeout=15,
+            )
+            if r_mh.status_code == 200 and isinstance(r_mh.json(), list):
+                for row in r_mh.json():
+                    isin_k = str(row.get("isin") or "").strip().upper()
+                    name_k = str(row.get("fund_name") or "").strip().lower()
+                    sym = _canonical_mf_symbol(row.get("ticker") or row.get("company"))
+                    try:
+                        wt = float(row.get("weight_pct") or 0)
+                    except (TypeError, ValueError):
+                        wt = 0.0
+                    if not sym or wt <= 0:
+                        continue
+                    loaded_constituents_count += 1
+                    if isin_k:
+                        by_isin.setdefault(isin_k, {})[sym] = wt
+                    if name_k:
+                        by_name.setdefault(name_k, {})[sym] = wt
+        except Exception as e:
+            logger.debug(f"Could not hydrate from mf_manual_holdings: {e}")
 
     return schemes_by_isin, schemes_by_name, by_isin, by_name
 
@@ -2063,11 +2149,32 @@ def calculate_stock_mf_overlap():
     total_direct_value = 0
     stock_meta = {}
 
+    alias_to_canon = {}
+    for mrow in master_rows:
+        m_canon = _canonical_mf_symbol(mrow.get("canonical_ticker") or mrow.get("ticker") or mrow.get("company_name"))
+        if not m_canon:
+            continue
+        m_val = float(mrow.get("current_val") or 0)
+        m_qty = int(float(mrow.get("qty") or 0))
+        if m_canon not in stock_meta:
+            total_direct_value += m_val
+            stock_meta[m_canon] = {
+                "ticker": m_canon,
+                "company": mrow.get("company_name") or m_canon,
+                "direct_qty": m_qty,
+                "direct_value": round(m_val, 2),
+            }
+        for al in ([mrow.get("ticker"), mrow.get("canonical_ticker"), mrow.get("company_name")] + (mrow.get("aliases") or [])):
+            a_canon = _canonical_mf_symbol(al)
+            if a_canon:
+                alias_to_canon[a_canon] = m_canon
+
     for stock in stocks:
         sym = (stock.get("ticker") or "").strip().upper()
         clean_sym = _canonical_mf_symbol(sym)
         if not clean_sym:
             continue
+        clean_sym = alias_to_canon.get(clean_sym, clean_sym)
         direct_val = float(stock.get("currentVal") or stock.get("invested") or 0)
         direct_qty = int(stock.get("qty") or 0)
         if clean_sym not in stock_meta:
@@ -2079,7 +2186,7 @@ def calculate_stock_mf_overlap():
                 "direct_value": round(direct_val, 2),
             }
         else:
-            stock_meta[clean_sym]["direct_qty"] += direct_qty
+            stock_meta[clean_sym]["direct_qty"] = direct_qty
             stock_meta[clean_sym]["direct_value"] = round(stock_meta[clean_sym]["direct_value"] + direct_val, 2)
 
     for mf in effective_funds:
@@ -2088,7 +2195,8 @@ def calculate_stock_mf_overlap():
         mf_total_val = float(mf.get("_resolved_value") or 0)
 
         for sym_key, wt_val in const_map.items():
-            canon_key = _canonical_mf_symbol(sym_key)
+            raw_canon = _canonical_mf_symbol(sym_key)
+            canon_key = alias_to_canon.get(raw_canon, raw_canon)
             if not canon_key or canon_key not in stock_meta:
                 continue
             try:
@@ -2142,6 +2250,11 @@ def calculate_stock_mf_overlap():
         "total_indirect_value": round(total_indirect_value_all, 2),
         "active_funds_evaluated": len(effective_funds),
         "supabase_schemes_loaded": len(schemes_by_isin),
+        "manual_holdings_rows_loaded": sum(len(v) for v in db_by_isin.values()),
+        "constituent_schemes_indexed": len(db_by_isin),
+        "scheme_name_maps_indexed": len(db_by_name),
+        "stocks_evaluated": len(stock_meta),
+        "mf_values_keys": len(req_val_by_key),
     })
 
 
