@@ -2396,6 +2396,14 @@ def calculate_stock_mf_overlap():
         if name_key and name_key in db_by_name:
             for k_c, v_c in db_by_name[name_key].items():
                 merged_const[_canonical_mf_symbol(k_c)] = v_c
+        if not merged_const and fund_name:
+            f_norm = re.sub(r"[^a-z0-9]+", " ", fund_name.lower()).strip()
+            for dk, dv in db_by_name.items():
+                dk_norm = re.sub(r"[^a-z0-9]+", " ", dk.lower()).strip()
+                if dk_norm and (dk_norm in f_norm or f_norm in dk_norm):
+                    for k_c, v_c in dv.items():
+                        merged_const[_canonical_mf_symbol(k_c)] = v_c
+                    break
 
         scheme_holdings = mf.get("holdings") or mf.get("constituents") or []
         if isinstance(scheme_holdings, list):
@@ -2422,15 +2430,25 @@ def calculate_stock_mf_overlap():
         sch = schemes_by_isin.get(isin_k) or {}
         f_name = (sch.get("fund_name") or isin_k).strip()
         n_key = f_name.lower()
+        const_map = {}
+        for k_c, v_c in (db_by_isin.get(isin_k) or db_by_name.get(n_key) or {}).items():
+            const_map[_canonical_mf_symbol(k_c)] = v_c
         if isin_k in seen_fund_keys or n_key in seen_fund_keys:
+            # Merge Supabase constituents into the already-present Kite fund entry if it had none
+            for ef in effective_funds:
+                ef_isin = str(ef.get("isin") or ef.get("tradingsymbol") or "").strip().upper()
+                ef_name = str(ef.get("fund") or ef.get("name") or "").strip().lower()
+                if (isin_k and ef_isin == isin_k) or (n_key and (ef_name == n_key or (len(n_key) > 6 and (n_key in ef_name or ef_name in n_key)))):
+                    if not ef.get("_constituents_map") and const_map:
+                        ef["_constituents_map"] = dict(const_map)
+                    if not ef.get("_resolved_value"):
+                        ef["_resolved_value"] = _resolve_fund_value(sch, f_name, isin_k)
+                    break
             continue
         if any(n_key and (n_key in k or k in n_key) for k in seen_fund_keys if len(k) > 6):
             continue
         seen_fund_keys.add(isin_k)
         seen_fund_keys.add(n_key)
-        const_map = {}
-        for k_c, v_c in (db_by_isin.get(isin_k) or db_by_name.get(n_key) or {}).items():
-            const_map[_canonical_mf_symbol(k_c)] = v_c
         effective_funds.append({
             "isin": isin_k,
             "fund": f_name,
