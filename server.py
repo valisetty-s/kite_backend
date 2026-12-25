@@ -1881,6 +1881,302 @@ def get_supabase_analytics():
     })
 
 
+
+
+def _parse_alloc_pct(val):
+    if val is None:
+        return None
+    s = str(val).strip().replace("%", "").strip()
+    if not s:
+        return None
+    if s.startswith("<"):
+        return 0.5
+    m = re.search(r"[-+]?\d+(?:\.\d+)?", s)
+    if not m:
+        return None
+    try:
+        return round(float(m.group(0)), 2)
+    except ValueError:
+        return None
+
+
+_COMPANY_TO_TICKER = {
+    "RELIANCE INDUSTRIES LIMITED": "RELIANCE",
+    "NTPC LIMITED": "NTPC",
+    "LARSEN & TOUBRO LIMITED": "LT",
+    "BHARTI AIRTEL LIMITED": "BHARTIARTL",
+    "BHARAT ELECTRONICS LIMITED": "BEL",
+    "HDFC LIFE INSURANCE CO LIMITED": "HDFCLIFE",
+    "OIL & NATURAL GAS CORPORATION LIMITED": "ONGC",
+    "COAL INDIA LIMITED": "COALINDIA",
+    "HINDUSTAN AERONAUTICS LIMITED": "HAL",
+    "APOLLO HOSPITALS ENTERPRISE LIMITED": "APOLLOHOSP",
+    "ULTRATECH CEMENT LIMITED": "ULTRACEMCO",
+    "BHARAT PETROLEUM CORPORATION LIMITED": "BPCL",
+    "KIRLOSKAR OIL ENGINES LIMITED": "KIRLOSKARENG",
+    "SIEMENS LIMITED": "SIEMENS",
+    "INOX INDIA LIMITED": "INOXINDIA",
+    "ASIAN PAINTS LIMITED": "ASIANPAINT",
+    "POWER GRID CORPORATION OF INDIA LIMITED": "POWERGRID",
+    "MAX FINANCIAL SERVICES LIMITED": "MFSL",
+    "KALPATARU PROJECTS INTERNATIONAL LIMITED": "KPIL",
+    "SIEMENS ENERGY INDIA LIMITED": "SIEMENSENERGY",
+    "MULTI COMMODITY EXCHANGE OF INDIA LIMITED": "MCX",
+    "SOLAR INDUSTRIES INDIA LIMITED": "SOLARINDS",
+    "JINDAL STEEL LIMITED": "JSTL",
+    "CARBORUNDUM UNIVERSAL LIMITED": "CARBORUNIV",
+    "VOLTAS LIMITED": "VOLTAS",
+    "SCHAEFFLER INDIA LIMITED": "SCHAEFFLER",
+    "POLYCAB INDIA LIMITED": "POLYCAB",
+    "ACME SOLAR HOLDINGS LIMITED": "ACMESOLAR",
+    "KAJARIA CERAMICS LIMITED": "KAJARIACER",
+    "SAMVARDHANA MOTHERSON INTERNATIONAL LIMITED": "MOTHERSON",
+    "PB FINTECH LIMITED": "POLICYBZR",
+    "NIPPON LIFE INDIA ASSET MANAGEMENT LIMITED": "NAM-INDIA",
+    "CYIENT DLM LIMITED": "CYIENTDLM",
+    "CANARA HSBC LIFE INSURANCE CO LIMITED": "CANHLIFE",
+    "TECHNO ELECTRIC & ENGINEERING CO LIMITED": "TECHNOE",
+    "PHOENIX MILLS LIMITED": "PHOENIXLTD",
+    "AMBER ENTERPRISES INDIA LIMITED": "AMBER",
+    "JSW STEEL LIMITED": "JSWSTEEL",
+    "ATUL LIMITED": "ATUL",
+    "KIRLOSKAR PNEUMATIC CO LIMITED": "KIRLPNU",
+    "OBEROI REALTY LIMITED": "OBEROIRLTY",
+    "AVALON TECHNOLOGIES LIMITED": "AVALON",
+    "JUBILANT INGREVIA LIMITED": "JUBLINGREA",
+    "RAINBOW CHILDRENS MEDICARE LIMITED": "RAINBOW",
+    "BHARAT FORGE LIMITED": "BHARATFORG",
+    "APOLLO TYRES LIMITED": "APOLLOTYRE",
+    "TEGA INDUSTRIES LIMITED": "TEGA",
+    "R R KABEL LIMITED": "RRKABEL",
+    "CENTURY PLYBOARDS (INDIA) LIMITED": "CENTURYPLY",
+    "POWER MECH PROJECTS LIMITED": "POWERMECH",
+    "CG POWER AND INDUSTRIAL SOLUTIONS LIMITED": "CGPOWER",
+    "AHLUWALIA CONTRACTS (INDIA) LIMITED": "AHLUCONT",
+    "VOLTAMP TRANSFORMERS LIMITED": "VOLTAMP",
+    "BANSAL WIRE INDUSTRIES LIMITED": "BANSALWIRE",
+    "AMBUJA CEMENTS LIMITED": "AMBUJAEMB",
+    "IFGL REFRACTORIES LIMITED": "IFGLREFRAC",
+    "KEC INTERNATIONAL LIMITED": "KEC",
+    "TRIVENI ENGINEERING & INDUSTRIES LIMITED": "TRIVENI",
+    "SKF INDIA LIMITED": "SKFINDIA",
+    "JNK INDIA LIMITED": "JNKINDIA",
+    "H G INFRA ENGINEERING LIMITED": "HGINFRA",
+    "TRIVENI POWER TRANSMISSION LIMITED": "TRIVENIPT",
+}
+
+
+def _infer_ticker_from_company(company_name):
+    upper = re.sub(r"\s+", " ", str(company_name or "").strip().upper())
+    if upper in _COMPANY_TO_TICKER:
+        return _COMPANY_TO_TICKER[upper]
+    # Non-equity rows
+    if upper in ("TREPS", "CASH MARGIN", "NET RECEIVABLES/PAYABLES") or upper.startswith("NIFTY "):
+        return ""
+    cleaned = re.sub(r"\b(LIMITED|LTD|CO|COMPANY|CORP|CORPORATION|INDIA|OF|AND)\b", "", upper)
+    tokens = [t for t in re.findall(r"[A-Z0-9]+", cleaned) if len(t) > 1]
+    return "".join(tokens[:2])[:15] if tokens else ""
+
+
+def _parse_manual_mf_text(raw_text):
+    sectors = []
+    holdings = []
+    mode = None
+    for raw_line in str(raw_text or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        low = line.lower()
+        if low.startswith("sector") and "allocation" in low:
+            mode = "sector"
+            continue
+        if low.startswith("company") and "allocation" in low:
+            mode = "company"
+            continue
+        if mode is None:
+            continue
+
+        parts = re.split(r"\t+|\s{2,}", line)
+        if len(parts) < 2:
+            m = re.match(r"^(.+?)\s+(<\s*\d+(?:\.\d+)?%?|\d+(?:\.\d+)?%?)$", line)
+            if m:
+                parts = [m.group(1), m.group(2)]
+        if len(parts) < 2:
+            continue
+        name = parts[0].strip()
+        pct_raw = parts[1].strip()
+        pct_val = _parse_alloc_pct(pct_raw)
+        if pct_val is None:
+            continue
+        is_lt_1 = pct_raw.startswith("<")
+        if mode == "sector":
+            sectors.append({
+                "sector": name,
+                "weight_pct": pct_val,
+                "is_less_than_1pct": is_lt_1,
+                "raw_allocation": pct_raw,
+            })
+        else:
+            ticker = _infer_ticker_from_company(name)
+            holdings.append({
+                "company": name,
+                "ticker": ticker,
+                "weight_pct": pct_val,
+                "is_less_than_1pct": is_lt_1,
+                "raw_allocation": pct_raw,
+            })
+    return sectors, holdings
+
+
+def _upsert_supabase_rows(table_name, conflict_cols, rows):
+    if not supabase_service.is_configured() or not rows:
+        return {"status": "skipped", "count": 0, "reason": "supabase_not_configured"}
+    headers = supabase_service._get_headers()
+    url = f"{supabase_service.SUPABASE_URL}/rest/v1/{table_name}?on_conflict={conflict_cols}"
+    try:
+        resp = requests.post(url, headers=headers, json=rows, timeout=15)
+        if resp.status_code in (200, 201, 204):
+            return {"status": "success", "count": len(rows)}
+        return {"status": "error", "code": resp.status_code, "error": resp.text[:250]}
+    except Exception as e:
+        return {"status": "error", "error": str(e)}
+
+
+@app.route("/api/mf/manual-import", methods=["POST"])
+def import_manual_mf_allocations():
+    """Parses and stores manually pasted MF sector & stock allocations in Supabase."""
+    body = request.get_json(silent=True) or {}
+    fund_name = (body.get("fund_name") or body.get("fund") or "").strip()
+    isin = (body.get("isin") or fund_name or "").strip().upper()
+    as_of_date = (body.get("as_of_date") or datetime.now(supabase_service.IST_TZ).strftime("%Y-%m-%d")).strip()
+    raw_text = body.get("raw_text") or ""
+
+    sectors = body.get("sectors")
+    holdings = body.get("holdings")
+    if raw_text and (sectors is None or holdings is None):
+        parsed_sec, parsed_hold = _parse_manual_mf_text(raw_text)
+        if sectors is None:
+            sectors = parsed_sec
+        if holdings is None:
+            holdings = parsed_hold
+
+    if not fund_name:
+        first_line = next((ln.strip() for ln in str(raw_text).splitlines() if ln.strip() and "allocation" not in ln.lower()), "")
+        fund_name = first_line or "Manual Fund"
+        isin = isin or re.sub(r"[^A-Z0-9]+", "_", fund_name.upper()).strip("_")
+
+    now_iso = supabase_service._now_ist_iso()
+
+    scheme_row = [{
+        "isin": isin,
+        "fund_name": fund_name,
+        "as_of_date": as_of_date,
+        "sector_count": len(sectors or []),
+        "holding_count": len(holdings or []),
+        "updated_at": now_iso,
+    }]
+    scheme_res = _upsert_supabase_rows("mf_schemes", "isin", scheme_row)
+
+    sec_rows = []
+    for s in (sectors or []):
+        sec_name = str(s.get("sector") or "").strip()
+        pct = _parse_alloc_pct(s.get("weight_pct") if s.get("weight_pct") is not None else s.get("raw_allocation"))
+        if not sec_name or pct is None:
+            continue
+        sec_rows.append({
+            "isin": isin,
+            "fund_name": fund_name,
+            "as_of_date": as_of_date,
+            "sector": sec_name,
+            "weight_pct": pct,
+            "is_less_than_1pct": bool(s.get("is_less_than_1pct") or str(s.get("raw_allocation") or "").strip().startswith("<")),
+            "updated_at": now_iso,
+        })
+    sec_res = _upsert_supabase_rows("mf_sector_allocations", "isin,as_of_date,sector", sec_rows)
+
+    hold_rows = []
+    const_rows = []
+    seen_hold = set()
+    for h in (holdings or []):
+        comp = str(h.get("company") or "").strip()
+        pct = _parse_alloc_pct(h.get("weight_pct") if h.get("weight_pct") is not None else h.get("raw_allocation"))
+        if not comp or pct is None:
+            continue
+        ticker = _normalize_mf_ticker(h.get("ticker") or _infer_ticker_from_company(comp))
+        key_name = ticker or comp.upper()
+        if key_name in seen_hold:
+            continue
+        seen_hold.add(key_name)
+        is_lt_1 = bool(h.get("is_less_than_1pct") or str(h.get("raw_allocation") or "").strip().startswith("<"))
+        hold_rows.append({
+            "isin": isin,
+            "fund_name": fund_name,
+            "as_of_date": as_of_date,
+            "company": comp,
+            "ticker": ticker or None,
+            "weight_pct": pct,
+            "is_less_than_1pct": is_lt_1,
+            "updated_at": now_iso,
+        })
+        if ticker:
+            const_rows.append({
+                "isin": isin,
+                "scheme_name": fund_name,
+                "ticker": ticker,
+                "company": comp,
+                "weight_pct": pct,
+                "disclosure_period": as_of_date[:7],
+                "source_note": f"manual_import ({as_of_date})",
+                "updated_at": now_iso,
+            })
+
+    hold_res = _upsert_supabase_rows("mf_manual_holdings", "isin,as_of_date,company", hold_rows)
+    const_res = _upsert_supabase_rows("mf_constituents", "isin,ticker", const_rows)
+
+    return jsonify({
+        "status": "success",
+        "fund_name": fund_name,
+        "isin": isin,
+        "as_of_date": as_of_date,
+        "parsed_sectors": len(sec_rows),
+        "parsed_holdings": len(hold_rows),
+        "mapped_equity_tickers": len(const_rows),
+        "supabase": {
+            "mf_schemes": scheme_res,
+            "mf_sector_allocations": sec_res,
+            "mf_manual_holdings": hold_res,
+            "mf_constituents": const_res,
+        },
+    })
+
+
+@app.route("/api/mf/manual-allocations", methods=["GET"])
+def get_manual_mf_allocations():
+    """Returns stored manual MF schemes, sector allocations, and stock holdings from Supabase."""
+    if not supabase_service.is_configured():
+        return jsonify({"status": "error", "error": "Supabase not configured"}), 400
+    headers = {
+        "apikey": supabase_service.SUPABASE_KEY,
+        "Authorization": f"Bearer {supabase_service.SUPABASE_KEY}",
+    }
+    isin = (request.args.get("isin") or "").strip().upper()
+    flt = f"&isin=eq.{quote(isin)}" if isin else ""
+
+    def _get(tbl, order):
+        try:
+            r = requests.get(f"{supabase_service.SUPABASE_URL}/rest/v1/{tbl}?order={order}{flt}&limit=1000", headers=headers, timeout=12)
+            return r.json() if r.status_code == 200 else []
+        except Exception:
+            return []
+
+    return jsonify({
+        "status": "success",
+        "schemes": _get("mf_schemes", "updated_at.desc"),
+        "sectors": _get("mf_sector_allocations", "weight_pct.desc"),
+        "holdings": _get("mf_manual_holdings", "weight_pct.desc"),
+    })
+
+
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 8000))
     app.run(host="0.0.0.0", port=port)
