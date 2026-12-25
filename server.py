@@ -1952,8 +1952,46 @@ def calculate_stock_mf_overlap():
     body = request.get_json(silent=True) or {}
     stocks = body.get("stocks", [])
     mf_holdings = body.get("mf_holdings") or []
+    scheme_val_map = body.get("mf_values") or {}
 
     schemes_by_isin, schemes_by_name, db_by_isin, db_by_name = _load_supabase_mf_constituents_map()
+
+    # Build lookup of fund value by normalized name/ISIN from request + mf_values map
+    req_val_by_key = {}
+    if isinstance(scheme_val_map, dict):
+        for vk, vv in scheme_val_map.items():
+            try:
+                fv = float(vv or 0)
+            except (TypeError, ValueError):
+                fv = 0.0
+            if fv > 0:
+                k_norm = re.sub(r"[^a-z0-9]+", " ", str(vk or "").strip().lower()).strip()
+                if k_norm:
+                    req_val_by_key[k_norm] = fv
+
+    def _resolve_fund_value(mf, fund_name, isin_key):
+        mf_units = float(mf.get("quantity") or mf.get("units") or 0)
+        mf_nav = float(mf.get("last_price") or mf.get("nav") or mf.get("average_price") or 0)
+        val = float(
+            mf.get("current_value")
+            or mf.get("market_value")
+            or mf.get("invested_amount")
+            or mf.get("invested")
+            or (mf_units * mf_nav)
+            or 0
+        )
+        if val > 0:
+            return val
+        for cand in (fund_name, isin_key, mf.get("scheme_name"), mf.get("fund_name")):
+            c_norm = re.sub(r"[^a-z0-9]+", " ", str(cand or "").strip().lower()).strip()
+            if not c_norm:
+                continue
+            if c_norm in req_val_by_key:
+                return req_val_by_key[c_norm]
+            for rk, rv in req_val_by_key.items():
+                if len(rk) > 5 and (rk in c_norm or c_norm in rk):
+                    return rv
+        return 0.0
 
     # Build effective fund list: start with Kite/request MF holdings, and append any
     # manually stored Supabase schemes not already present.
@@ -1978,7 +2016,7 @@ def calculate_stock_mf_overlap():
         scheme_holdings = mf.get("holdings") or mf.get("constituents") or []
         if isinstance(scheme_holdings, list):
             for ch in scheme_holdings:
-                ch_sym = _normalize_mf_ticker(ch.get("ticker") or ch.get("tradingsymbol") or ch.get("symbol") or "")
+                ch_sym = _canonical_mf_symbol(ch.get("ticker") or ch.get("tradingsymbol") or ch.get("symbol") or ch.get("company") or "")
                 if ch_sym:
                     try:
                         merged_const[ch_sym] = float(ch.get("weight_pct") or ch.get("weight") or 0)
@@ -1987,13 +2025,14 @@ def calculate_stock_mf_overlap():
 
         entry = dict(mf)
         entry["_constituents_map"] = merged_const
+        entry["_resolved_value"] = _resolve_fund_value(mf, fund_name, isin_key)
         effective_funds.append(entry)
         if isin_key:
             seen_fund_keys.add(isin_key)
         if name_key:
             seen_fund_keys.add(name_key)
 
-    # Include all 11 (or N) manual Supabase funds so overlap works even without a Kite MF session
+    # Include all manual Supabase funds so overlap works even without a Kite MF session
     all_manual_keys = set(db_by_isin.keys()) | set(schemes_by_isin.keys())
     for isin_k in sorted(all_manual_keys):
         sch = schemes_by_isin.get(isin_k) or {}
@@ -2001,19 +2040,28 @@ def calculate_stock_mf_overlap():
         n_key = f_name.lower()
         if isin_k in seen_fund_keys or n_key in seen_fund_keys:
             continue
+        if any(n_key and (n_key in k or k in n_key) for k in seen_fund_keys if len(k) > 6):
+            continue
         seen_fund_keys.add(isin_k)
         seen_fund_keys.add(n_key)
+        const_map = {}
+        for k_c, v_c in (db_by_isin.get(isin_k) or db_by_name.get(n_key) or {}).items():
+            const_map[_canonical_mf_symbol(k_c)] = v_c
         effective_funds.append({
             "isin": isin_k,
             "fund": f_name,
             "source": "supabase_manual",
             "current_value": 0,
-            "_constituents_map": db_by_isin.get(isin_k) or db_by_name.get(n_key) or {},
+            "_resolved_value": _resolve_fund_value(sch, f_name, isin_k),
+            "_constituents_map": const_map,
         })
 
-    overlap_results = []
+    # Reverse index: canonical_symbol -> list of (fund_entry, weight_pct)
+    # This guarantees ALL stocks in `mf_constituents` across ALL funds are evaluated,
+    # even if a stock's direct ticker differs slightly from a constituent row.
+    fund_matches_by_stock = {}
     total_direct_value = 0
-    total_indirect_value_all = 0
+    stock_meta = {}
 
     for stock in stocks:
         sym = (stock.get("ticker") or "").strip().upper()
@@ -2022,49 +2070,68 @@ def calculate_stock_mf_overlap():
             continue
         direct_val = float(stock.get("currentVal") or stock.get("invested") or 0)
         direct_qty = int(stock.get("qty") or 0)
-        total_direct_value += direct_val
-
-        fund_matches = []
-        for mf in effective_funds:
-            fund_name = (mf.get("fund") or mf.get("name") or mf.get("tradingsymbol") or "").strip()
-            const_map = mf.get("_constituents_map") or {}
-            matched_wt = const_map.get(clean_sym)
-            if matched_wt is None and stock.get("company"):
-                comp_canon = _canonical_mf_symbol(stock.get("company"))
-                if comp_canon:
-                    matched_wt = const_map.get(comp_canon)
-
-            if matched_wt is None and KNOWN_MF_CONSTITUENTS:
-                matched_key = next((k for k in KNOWN_MF_CONSTITUENTS if k.lower() in fund_name.lower()), None)
-                if matched_key and clean_sym in KNOWN_MF_CONSTITUENTS[matched_key]:
-                    matched_wt = KNOWN_MF_CONSTITUENTS[matched_key][clean_sym]
-
-            if matched_wt is not None:
-                mf_units = float(mf.get("quantity") or mf.get("units") or 0)
-                mf_nav = float(mf.get("last_price") or mf.get("nav") or mf.get("average_price") or 0)
-                mf_total_val = float(mf.get("current_value") or (mf_units * mf_nav))
-                indirect_val = round((float(matched_wt) / 100.0) * mf_total_val, 2) if mf_total_val > 0 else 0
-
-                fund_matches.append({
-                    "fund_name": fund_name,
-                    "weight_pct": round(float(matched_wt), 2),
-                    "indirect_value": indirect_val,
-                    "source": mf.get("source") or "kite",
-                })
-
-        if fund_matches:
-            tot_ind = sum(m["indirect_value"] for m in fund_matches)
-            total_indirect_value_all += tot_ind
-            overlap_results.append({
+        if clean_sym not in stock_meta:
+            total_direct_value += direct_val
+            stock_meta[clean_sym] = {
                 "ticker": clean_sym,
                 "company": stock.get("company") or clean_sym,
                 "direct_qty": direct_qty,
                 "direct_value": round(direct_val, 2),
-                "funds_count": len(fund_matches),
-                "funds": fund_matches,
-                "total_indirect_value": round(tot_ind, 2),
-                "total_exposure": round(direct_val + tot_ind, 2),
+            }
+        else:
+            stock_meta[clean_sym]["direct_qty"] += direct_qty
+            stock_meta[clean_sym]["direct_value"] = round(stock_meta[clean_sym]["direct_value"] + direct_val, 2)
+
+    for mf in effective_funds:
+        fund_name = (mf.get("fund") or mf.get("name") or mf.get("tradingsymbol") or "").strip()
+        const_map = mf.get("_constituents_map") or {}
+        mf_total_val = float(mf.get("_resolved_value") or 0)
+
+        for sym_key, wt_val in const_map.items():
+            canon_key = _canonical_mf_symbol(sym_key)
+            if not canon_key or canon_key not in stock_meta:
+                continue
+            try:
+                wt_num = float(wt_val)
+            except (TypeError, ValueError):
+                continue
+            if wt_num <= 0:
+                continue
+            indirect_val = round((wt_num / 100.0) * mf_total_val, 2) if mf_total_val > 0 else 0.0
+            fund_matches_by_stock.setdefault(canon_key, []).append({
+                "fund_name": fund_name,
+                "weight_pct": round(wt_num, 2),
+                "indirect_value": indirect_val,
+                "source": mf.get("source") or "kite",
             })
+
+    overlap_results = []
+    total_indirect_value_all = 0.0
+
+    for canon_key, meta in stock_meta.items():
+        fund_matches = fund_matches_by_stock.get(canon_key) or []
+        if not fund_matches:
+            continue
+        # Deduplicate same fund_name keeping highest weight
+        dedup = {}
+        for m in fund_matches:
+            fn = m["fund_name"]
+            if fn not in dedup or m["weight_pct"] > dedup[fn]["weight_pct"]:
+                dedup[fn] = m
+        final_matches = list(dedup.values())
+        tot_ind = round(sum(m["indirect_value"] for m in final_matches), 2)
+        total_indirect_value_all += tot_ind
+        direct_val = meta["direct_value"]
+        overlap_results.append({
+            "ticker": meta["ticker"],
+            "company": meta["company"],
+            "direct_qty": meta["direct_qty"],
+            "direct_value": direct_val,
+            "funds_count": len(final_matches),
+            "funds": final_matches,
+            "total_indirect_value": tot_ind,
+            "total_exposure": round(direct_val + tot_ind, 2),
+        })
 
     overlap_results.sort(key=lambda x: x["total_exposure"], reverse=True)
     return jsonify({
